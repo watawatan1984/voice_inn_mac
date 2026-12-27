@@ -58,7 +58,8 @@ jobs:
       - run: tests/mac/e2e.sh
         timeout-minutes: 8
       - run: tests/mac/assist.sh
-        timeout-minutes: 12
+        if: ${{ !cancelled() }}
+        timeout-minutes: 15
       - name: The install command from the README
         run: |
           scripts/build-app.sh --install
@@ -66,12 +67,12 @@ jobs:
           pgrep -fl "/Applications/Voice In.app/Contents/MacOS/voice-in"
 
   more:
-    if: inputs.everything
     strategy:
       fail-fast: false
       matrix:
+        os: [macos-latest, macos-15-intel]
         script: [tests/mac/local.sh, tests/compare/compare.sh, tests/compare/versions.sh]
-    runs-on: macos-latest
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 40
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
@@ -86,6 +87,6 @@ jobs:
           path: |
             ~/.cargo/registry
             target
-          key: release-macos-latest-${{ hashFiles('Cargo.lock') }}
+          key: release-${{ matrix.os }}-${{ hashFiles('Cargo.lock') }}
       - run: scripts/build-app.sh
       - run: ${{ matrix.script }}

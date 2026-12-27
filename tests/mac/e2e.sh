@@ -74,7 +74,7 @@ check "with the model of the user's choice" 'python3 -c "import json; b=json.loa
 echo "== Whoever polishes fails"
 for mode in polish-500 polish-404 ok; do
   echo $mode >"$T/mock/mode"; start_app nvidia; [ $mode != ok ] || { sed -i '' /NVIDIA_API_KEY/d "$T/config/voice-in/.env"; stop_app; launch; }
-  printf before | pbcopy; front $TE; speak 1.5; sleep 5
+  printf before | pbcopy; front $TE; speak 1.5; sleep 3.5
   check "the words are there all the same ($mode)" 'latest | grep -q "| えーっと貼り付けテスト$" && [ "$(pbpaste)" = えーっと貼り付けテスト ]'
   screencapture -x "$T/$mode.png"
 done
@@ -114,10 +114,18 @@ printf 'int main(void) { return 0; }' >"$T/plain.c"; clang -o "$T/plain" "$T/pla
 stop_app
 INJECTED="$T/injected" DYLD_INSERT_LIBRARIES="$T/inject.dylib" "$T/plain"
 check "the trick works on an ordinary program" '[ -e "$T/injected" ]'; rm -f "$T/injected"
-INJECTED="$T/injected" DYLD_INSERT_LIBRARIES="$T/inject.dylib" "$APP/Contents/MacOS/voice-in" >/dev/null 2>&1 & sleep 3; stop_app
+{ INJECTED="$T/injected" DYLD_INSERT_LIBRARIES="$T/inject.dylib" "$APP/Contents/MacOS/voice-in" >/dev/null 2>&1 & } ; sleep 3; stop_app
 INJECTED="$T/injected" DYLD_INSERT_LIBRARIES="$T/inject.dylib" "$APP/Contents/MacOS/voice-in-whisper" >/dev/null 2>&1
-check "but not on this one or its helper" '[ ! -e "$T/injected" ]'
-codesign -dv --entitlements - "$APP" 2>&1 | grep -E "flags|key"
+csrutil status; clang -o "$T/hardened" "$T/plain.c"; codesign --force --sign - --options runtime "$T/hardened"
+if INJECTED="$T/control" DYLD_INSERT_LIBRARIES="$T/inject.dylib" "$T/hardened"; [ -e "$T/control" ]; then
+  # With System Integrity Protection off, macOS does not enforce it for anybody
+  echo "this Mac lets it happen to every program; only the signature can be looked at"
+else
+  check "but not on this one or its helper" '[ ! -e "$T/injected" ]'
+fi
+for f in "$APP" "$APP/Contents/MacOS/voice-in-whisper"; do codesign -dv --entitlements - "$f" 2>&1 | grep -E "flags|Key"; done
+check "both are signed to be closed" 'codesign -dv "$APP" 2>&1 | grep -q "flags=.*runtime" && codesign -dv "$APP/Contents/MacOS/voice-in-whisper" 2>&1 | grep -q "flags=.*runtime"'
+start_app gemini
 check "keys, settings and history are for the user alone" '[ "$(stat -f %Lp "$T/config/voice-in/.env" "$T/config/voice-in/settings.json" "$H" "$T/state/voice-in/app.log" | sort -u)" = 600 ]'
 
 echo "== Moving the button"
