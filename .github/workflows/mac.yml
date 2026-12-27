@@ -32,7 +32,11 @@ jobs:
           cd shots; tar czf - *.png | base64 | sed 's/^/IMG:/'
       - run: cargo clippy --workspace --all-targets -- -D warnings
   e2e:
-    runs-on: macos-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, xcode-27, macos-15-intel]
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v5
@@ -41,18 +45,34 @@ jobs:
           path: |
             ~/.cargo/registry
             target
-          key: release-${{ hashFiles('Cargo.lock') }}
+          key: release-${{ matrix.os }}-${{ hashFiles('Cargo.lock') }}
       - run: scripts/build-app.sh
       - uses: actions/cache/save@v5
         with:
           path: |
             ~/.cargo/registry
             target
-          key: release-${{ hashFiles('Cargo.lock') }}
+          key: release-${{ matrix.os }}-${{ hashFiles('Cargo.lock') }}
         continue-on-error: true
       - run: ls -l "dist/Voice In.app/Contents/MacOS"; du -sh "dist/Voice In.app"; codesign -dv "dist/Voice In.app"
       - run: tests/mac/e2e.sh
         timeout-minutes: 6
+  local:
+    runs-on: macos-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+      - uses: actions/cache/restore@v5
+        with:
+          path: |
+            ~/.cargo/registry
+            target
+          key: release-macos-latest-${{ hashFiles('Cargo.lock') }}
+      - run: scripts/build-app.sh
+      - run: tests/mac/local.sh
+        timeout-minutes: 12
   compare:
     runs-on: macos-latest
     timeout-minutes: 30
@@ -65,7 +85,7 @@ jobs:
           path: |
             ~/.cargo/registry
             target
-          key: release-${{ hashFiles('Cargo.lock') }}
+          key: release-macos-latest-${{ hashFiles('Cargo.lock') }}
       - run: scripts/build-app.sh
       - uses: actions/setup-python@v6
         with:

@@ -51,12 +51,12 @@ hold() { if [ $V = old ]; then echo down >"$PIPE"; else "$P" down 58 >/dev/null;
 let_go() {
   local c a b; c=$("$P" clip-count)
   if [ $V = old ]; then a=$("$P" ms); echo up >"$PIPE"; else a=$("$P" up 58); fi
-  b=$("$P" wait-clip "$c" 10) && echo $((b - a)) || tail -5 "$T/$V.log" >&2
+  b=$("$P" wait-clip "$c" 10) && echo $((b - a)) || { tail -3 "$T/$V.log" >&2; exit 1; }
 }
 round() { # SECONDS: one recording
   hold; afplay "$T/voice.aiff" & local p=$!; sleep "$1"
   if [ -n "${2:-}" ]; then state "$V recording"; fi
-  let_go >>"$T/times"; kill $p; wait $p 2>/dev/null; sleep 1.4
+  let_go >>"$T/times"; { kill $p; wait $p; } 2>/dev/null; sleep 1.4
 }
 for context in false true; do
   for V in old new; do

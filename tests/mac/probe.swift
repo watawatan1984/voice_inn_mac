@@ -87,7 +87,9 @@ case "level":  // SECONDS: how loud the default input is
     }
     do { try engine.start() } catch { fail("cannot record: \(error)") }
     Thread.sleep(forTimeInterval: Double(a[2])!)
-    print("input level \((sum / Double(max(1, n))).squareRoot()) of \(n) samples, \(input.outputFormat(forBus: 0))")
+    let level = (sum / Double(max(1, n))).squareRoot()
+    print("input level \(level) of \(n) samples, \(input.outputFormat(forBus: 0))")
+    if level < 0.001 { fail("the input is silent") }
 case "clip-count": print(NSPasteboard.general.changeCount)
 case "wait-clip":  // COUNT SECONDS: prints the time the clipboard changed
     let end = ms() + Int(Double(a[3])! * 1000)

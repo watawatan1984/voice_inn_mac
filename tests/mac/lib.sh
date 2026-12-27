@@ -27,7 +27,7 @@ audio_loopback() {
   sudo cp -R "$d" /Library/Audio/Plug-Ins/HAL/; sudo killall coreaudiod
   for _ in 1 2 3 4 5 6 7 8 9 10; do sleep 1; "$P" use-device VoiceInTestLoopback 2>/dev/null && break; done
   say -v Kyoko -o "$T/voice.aiff" "えーっと、パイソンでスクリプトを書いて、ギットハブにプッシュしてください。"
-  afplay "$T/voice.aiff" & "$P" level 3; wait $!
+  afplay "$T/voice.aiff" & "$P" level 3 || exit 1; wait
 }
 
 # grant SERVICE / revoke SERVICE for the app under test
