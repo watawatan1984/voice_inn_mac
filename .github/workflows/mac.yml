@@ -36,7 +36,6 @@ jobs:
 
   # From the recording key to the text in another app, on a throwaway Mac.
   e2e:
-    if: github.head_ref != 'assist-mode'
     strategy:
       fail-fast: false
       matrix:
@@ -63,13 +62,12 @@ jobs:
           pgrep -fl "/Applications/Voice In.app/Contents/MacOS/voice-in"
 
   more:
-    if: inputs.everything || github.head_ref == 'assist-mode'
+    if: inputs.everything
     strategy:
       fail-fast: false
       matrix:
-        script: [tests/compare/assist.sh]
-        os: [macos-latest, macos-15, macos-15-intel]
-    runs-on: ${{ matrix.os }}
+        script: [tests/mac/local.sh, tests/compare/compare.sh, tests/compare/assist.sh]
+    runs-on: macos-latest
     timeout-minutes: 40
     steps:
       - uses: actions/checkout@v5
