@@ -1,7 +1,14 @@
 name: mac
 on:
   push:
-    branches: [mac-rust]
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+    inputs:
+      everything:
+        description: "ローカル認識のテストと、Python版との比較も行う"
+        type: boolean
+        default: false
 permissions:
   contents: read
 concurrency:
@@ -10,13 +17,56 @@ concurrency:
 env:
   CARGO_TERM_COLOR: never
 jobs:
-  local:
+  check:
     runs-on: macos-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/cache@v5
+        with:
+          path: |
+            ~/.cargo/registry
+            target
+          key: check-${{ hashFiles('Cargo.lock') }}
+      - run: cargo fmt --all --check
+      - run: cargo test --workspace
+      - run: cargo clippy --workspace --all-targets -- -D warnings
+
+  # From the recording key to the text in another app, on a throwaway Mac.
+  e2e:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, xcode-27, macos-15-intel]
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/cache@v5
+        with:
+          path: |
+            ~/.cargo/registry
+            target
+          key: release-${{ matrix.os }}-${{ hashFiles('Cargo.lock') }}
+      - run: scripts/build-app.sh
+      - run: tests/mac/e2e.sh
+        timeout-minutes: 8
+
+  more:
+    if: inputs.everything
+    strategy:
+      fail-fast: false
+      matrix:
+        script: [tests/mac/local.sh, tests/compare/compare.sh]
+    runs-on: macos-latest
+    timeout-minutes: 40
     steps:
       - uses: actions/checkout@v5
         with:
           fetch-depth: 0
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
       - uses: actions/cache/restore@v5
         with:
           path: |
@@ -24,13 +74,4 @@ jobs:
             target
           key: release-macos-latest-${{ hashFiles('Cargo.lock') }}
       - run: scripts/build-app.sh
-      - run: tests/mac/local.sh
-        timeout-minutes: 12
-  universal:
-    runs-on: macos-latest
-    timeout-minutes: 30
-    steps:
-      - uses: actions/checkout@v5
-      - run: scripts/build-app.sh --universal
-      - run: lipo -info "dist/Voice In.app/Contents/MacOS/"*; du -sh "dist/Voice In.app"; arch -x86_64 "dist/Voice In.app/Contents/MacOS/voice-in-whisper" || true
-      - run: scripts/build-app.sh --no-local && ls "dist/Voice In.app/Contents/MacOS"
+      - run: ${{ matrix.script }}
