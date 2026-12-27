@@ -1,25 +1,25 @@
-//! The settings window: general, prompts, dictionary, categories, assist,
+//! The settings window: AI, general, prompts, dictionary, categories, assist,
 //! history.
 
-use crate::app::{self, device_choices, App};
+use crate::ai_form::{PolishForm, SpeechForm, Values};
+use crate::app::{self, device_choices, helper_path, App};
 use crate::assist_tab::{self, AssistTab};
 use crate::history::HistoryList;
 use crate::recorder::Input;
-use crate::ui::{
-    self, Actions, Number, NumberSpec, Page, Popup, Secret, Table, TextArea, Ticker, Win,
-};
+use crate::ui::{self, Actions, Number, NumberSpec, Page, Popup, Table, TextArea, Ticker, Win};
 use objc2::rc::Retained;
 use objc2::{MainThreadMarker, MainThreadOnly};
 use objc2_app_kit::*;
 use objc2_foundation::*;
 use serde_json::{json, Map, Value};
-use voice_in_core::config::{Config, HoldKey, InputDevice, Provider};
-use voice_in_core::context::CATEGORIES;
+use voice_in_core::config::{Config, HoldKey, InputDevice};
+use voice_in_core::context::{prompts_for, CATEGORIES};
 use voice_in_core::i18n::LANGUAGES;
-use voice_in_core::models::{LOCAL_COMPUTE, LOCAL_SIZES};
+use voice_in_core::providers::http::Http;
+use voice_in_core::providers::Job;
 
 const W: f64 = 780.0;
-const H: f64 = 610.0;
+const H: f64 = 680.0;
 
 pub const RECORD_SECONDS: NumberSpec =
     NumberSpec { min: 5.0, max: 600.0, step: 5.0, decimals: 0, unit: "s" };
@@ -28,15 +28,9 @@ pub struct SettingsWindow {
     pub win: Win,
     #[cfg(feature = "snapshot")]
     tabs: Retained<NSTabView>,
-    provider: Popup,
-    gemini_model: Retained<NSTextField>,
-    gemini_key: Secret,
-    groq_key: Secret,
-    local_size: Popup,
-    local_device: Popup,
-    local_compute: Popup,
-    download: Retained<NSButton>,
-    download_text: Retained<NSTextField>,
+    speech: SpeechForm,
+    polish: PolishForm,
+    check: Retained<NSButton>,
     device: Popup,
     device_ids: Vec<Value>,
     gain: Number,
@@ -51,7 +45,6 @@ pub struct SettingsWindow {
     language: Popup,
     whisper_prompt: TextArea,
     refine_prompt: TextArea,
-    gemini_prompt: TextArea,
     dictionary: Table,
     context_aware: Retained<NSButton>,
     category: Popup,
@@ -88,10 +81,6 @@ pub fn language_index(cfg: &Config) -> usize {
     LANGUAGES.iter().position(|(_, c)| *c == l).unwrap_or(0)
 }
 
-pub fn provider_names() -> Vec<String> {
-    Provider::ALL.iter().map(|p| p.label().to_string()).collect()
-}
-
 fn strings(v: &Value) -> Vec<String> {
     v.as_array().into_iter().flatten().filter_map(Value::as_str).map(str::to_string).collect()
 }
@@ -104,46 +93,26 @@ impl SettingsWindow {
         let t = |k: &str| cfg.t(k);
         let label = |k: &str| format!("{}:", cfg.t(k));
 
+        // ---- AI
+        let mut p = Page::new(mtm, tab_w - 20.0, 100.0);
+        let values = Values::new(&cfg);
+        p.heading(&t("section_speech"));
+        let speech = SpeechForm::add(
+            &mut p,
+            &cfg,
+            &values,
+            act(|s, a| s.speech.show(&a.cfg.borrow())),
+            act(|s, a| s.start_download(a)),
+        );
+        p.heading(&t("section_polish"));
+        let polish =
+            PolishForm::add(&mut p, &cfg, &values, act(|s, a| s.polish.show(&a.cfg.borrow())));
+        let check = p.button(&t("check_button"), act(|s, a| s.try_out(a)));
+        p.row_button("", &check);
+        let (ai, act0) = p.finish();
+
         // ---- General
         let mut p = Page::new(mtm, tab_w - 20.0, 100.0);
-        p.heading(&t("section_provider"));
-        let provider = p.popup(
-            &label("label_ai_provider"),
-            &provider_names(),
-            position(&Provider::ALL, &cfg.provider()),
-        );
-        p.on_change(&provider, act(|s, _| s.provider_changed()));
-        let gemini_model = p.field(&label("label_gemini_model"), &cfg.gemini_model(), "");
-        let gemini_key = p.secret(
-            &label("label_gemini_key"),
-            &cfg.gemini_key().unwrap_or_default(),
-            &t("key_ph_gemini"),
-        );
-        let groq_key = p.secret(
-            &label("label_groq_key"),
-            &cfg.groq_key().unwrap_or_default(),
-            &t("key_ph_groq"),
-        );
-        let local = &cfg.settings()["local"];
-        let local_size = p.popup(
-            &label("label_local_model_size"),
-            &LOCAL_SIZES.map(String::from),
-            position(&LOCAL_SIZES, &local["model_size"].as_str().unwrap_or("large-v3-turbo")),
-        );
-        let local_device = p.popup(
-            &label("label_local_device"),
-            &[t("device_auto"), t("device_cpu")],
-            usize::from(!cfg.local_use_gpu()),
-        );
-        let local_compute = p.popup(
-            &label("label_local_compute_type"),
-            &LOCAL_COMPUTE.map(String::from),
-            position(&LOCAL_COMPUTE, &local["compute_type"].as_str().unwrap_or("int8")),
-        );
-        let download = p.button(&t("setup_download_model"), act(|s, a| s.start_download(a)));
-        p.row_button("", &download);
-        let download_text = p.status("");
-
         p.heading(&t("section_audio"));
         let (names, device_ids, chosen) = device_choices(&cfg);
         let refresh = p.button(&t("btn_refresh"), act(|s, a| s.refresh_devices(a)));
@@ -186,9 +155,8 @@ impl SettingsWindow {
         p.caption(&t("prompt_whisper"));
         let whisper_prompt = p.text_area(&cfg.prompt("groq_whisper_prompt"), 60.0, true);
         p.caption(&t("prompt_refine"));
-        let refine_prompt = p.text_area(&cfg.prompt("groq_refine_system_prompt"), 150.0, true);
-        p.caption(&t("prompt_gemini"));
-        let gemini_prompt = p.text_area(&cfg.prompt("gemini_transcribe_prompt"), 150.0, true);
+        let refine_prompt = p.text_area(&prompts_for(&cfg, None).refine, 300.0, true);
+        p.paragraph(&t("prompt_always"), 12.0);
         let (prompts, act2) = p.finish();
 
         // ---- Dictionary
@@ -251,6 +219,7 @@ impl SettingsWindow {
         let mut root = Page::new(mtm, W, H);
         let tabs = NSTabView::initWithFrame(NSTabView::alloc(mtm), ui::rect(0.0, 0.0, W, H));
         for (title, view) in [
+            (t("tab_ai"), &ai),
             (t("tab_general"), &general),
             (t("tab_prompts"), &prompts),
             (t("tab_dictionary"), &dict),
@@ -291,15 +260,9 @@ impl SettingsWindow {
             win,
             #[cfg(feature = "snapshot")]
             tabs,
-            provider,
-            gemini_model,
-            gemini_key,
-            groq_key,
-            local_size,
-            local_device,
-            local_compute,
-            download,
-            download_text,
+            speech,
+            polish,
+            check,
             device,
             device_ids,
             gain,
@@ -314,7 +277,6 @@ impl SettingsWindow {
             language,
             whisper_prompt,
             refine_prompt,
-            gemini_prompt,
             dictionary,
             context_aware,
             category,
@@ -326,13 +288,12 @@ impl SettingsWindow {
             category_shown: 0,
             assist,
             history,
-            _actions: vec![act1, act2, act3, act4, act5, act6, act7],
+            _actions: vec![act0, act1, act2, act3, act4, act5, act6, act7],
         };
         s.show_category(0);
         s.show_detected(&cfg);
-        s.provider_changed();
         a.download.forget_result();
-        s.set_download_text(&a.download.text(&cfg), a.download.is_running());
+        s.speech.show_download(a);
         s
     }
 
@@ -350,48 +311,57 @@ impl SettingsWindow {
         close_later(&self.win.window);
     }
 
-    fn provider_changed(&self) {
-        let p = Provider::ALL[self.provider.index()];
-        self.gemini_model.setEnabled(p == Provider::Gemini);
-        self.gemini_key.enable(p == Provider::Gemini);
-        self.groq_key.enable(p == Provider::Groq);
-        for c in [&self.local_size, &self.local_device, &self.local_compute] {
-            c.enable(p == Provider::Local);
+    /// Follows a change made in the menu.
+    pub fn show_choice(&self, cfg: &Config) {
+        self.speech.choose(cfg);
+        self.polish.choose(cfg);
+    }
+
+    /// Saves everything and has the chosen services do a tiny piece of work.
+    fn try_out(&mut self, a: &'static App) {
+        self.keep_category();
+        let assist = self.assist.value();
+        let result = self.write(&mut a.cfg.borrow_mut(), assist);
+        a.settings_changed();
+        if let Err(e) = result {
+            let text = a.cfg.borrow().tr("save_failed", &[("error", &e)]);
+            return ui::sheet(&self.win.window, &a.t("warning_title"), &text, &[&a.t("ok")], || {});
         }
-        self.download.setEnabled(p == Provider::Local);
+        let (job, assist) = {
+            let c = a.cfg.borrow();
+            (Job::new(&c, prompts_for(&c, None), helper_path()), c.assist_enabled())
+        };
+        self.check.setEnabled(false);
+        self.check.setTitle(&NSString::from_str(&a.t("check_running")));
+        std::thread::spawn(move || {
+            // Connections of its own: this is not to disturb a recording.
+            let (_, lines) = job.check(&Http::new(), assist);
+            app::later(0, move |a| {
+                a.with_settings(|s| {
+                    s.check.setEnabled(true);
+                    s.check.setTitle(&NSString::from_str(&a.t("check_button")));
+                    let text = lines.join("\n\n");
+                    ui::sheet(&s.win.window, &a.t("check_title"), &text, &[&a.t("ok")], || {});
+                });
+            });
+        });
     }
 
     // ---- Local model
 
     fn start_download(&mut self, a: &'static App) {
         // The model named on screen, saved or not.
-        let change = json!({"local": self.local_values()});
+        let change = json!({"local": self.speech.local()});
         if let Err(e) = a.cfg.borrow_mut().update(change) {
             a.tell(&a.cfg.borrow().tr("save_failed", &[("error", &e)]), 5000);
         }
         a.download.forget_result();
         a.download.start(&a.cfg.borrow());
-        self.set_download_text(&a.download.text(&a.cfg.borrow()), a.download.is_running());
+        self.show_download();
     }
 
     pub fn show_download(&mut self) {
-        app::with(|a| {
-            self.set_download_text(&a.download.text(&a.cfg.borrow()), a.download.is_running());
-        });
-    }
-
-    fn set_download_text(&self, text: &str, running: bool) {
-        self.download_text.setStringValue(&NSString::from_str(text));
-        let local = Provider::ALL[self.provider.index()] == Provider::Local;
-        self.download.setEnabled(local && !running);
-    }
-
-    fn local_values(&self) -> Value {
-        json!({
-            "model_size": LOCAL_SIZES[self.local_size.index()],
-            "device": if self.local_device.index() == 1 { "cpu" } else { "auto" },
-            "compute_type": LOCAL_COMPUTE[self.local_compute.index()],
-        })
+        app::with(|a| self.speech.show_download(a));
     }
 
     // ---- Microphone
@@ -539,17 +509,10 @@ impl SettingsWindow {
     }
 
     fn write(&self, cfg: &mut Config, assist: Value) -> Result<(), String> {
-        cfg.set_env("AI_PROVIDER", Provider::ALL[self.provider.index()].id())?;
-        cfg.set_env("GEMINI_MODEL", &self.gemini_model.stringValue().to_string())?;
-        // As before, an emptied key field leaves the saved key alone.
-        for (name, field) in
-            [("GROQ_API_KEY", &self.groq_key), ("GEMINI_API_KEY", &self.gemini_key)]
-        {
-            let v = field.value();
-            if !v.is_empty() {
-                cfg.set_env(name, &v)?;
-            }
-        }
+        let mut values = Values::new(cfg);
+        self.speech.read(&mut values);
+        self.polish.read(&mut values);
+        values.save(cfg)?;
         let mut dictionary = Map::new();
         for row in self.dictionary.rows() {
             let from = row[0].trim();
@@ -579,10 +542,8 @@ impl SettingsWindow {
             "prompts": {
                 "groq_whisper_prompt": self.whisper_prompt.value(),
                 "groq_refine_system_prompt": self.refine_prompt.value(),
-                "gemini_transcribe_prompt": self.gemini_prompt.value(),
             },
             "dictionary": dictionary,
-            "local": self.local_values(),
             "context_aware_enabled": self.context_aware.state() == NSControlStateValueOn,
             "app_categories": words,
             "category_prompts": prompts,

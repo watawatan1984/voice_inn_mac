@@ -13,7 +13,7 @@ use crate::settings::SettingsWindow;
 use crate::target::{self, Target};
 use crate::ui::{once, Ticker};
 use crate::wizard::Wizard;
-use crate::{assist, perm, recorder};
+use crate::{ai_form, assist, overlay, perm, recorder};
 use dispatch2::{DispatchQueue, DispatchTime};
 use objc2::rc::Retained;
 use objc2::MainThreadMarker;
@@ -26,9 +26,9 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::Duration;
-use voice_in_core::assist::Mode;
+use voice_in_core::assist::{clean, on_one_line, Mode};
 use voice_in_core::audio::{Recording, SilenceRule};
-use voice_in_core::config::{Config, HoldKey, InputDevice, Provider};
+use voice_in_core::config::{Ai, Config, HoldKey, InputDevice, Speech};
 use voice_in_core::context::{self, Window};
 use voice_in_core::providers::http::Http;
 use voice_in_core::providers::local::LocalRun;
@@ -65,7 +65,7 @@ pub enum Purpose {
     Assist,
 }
 
-/// What the menu that is open, or was opened last, is about.
+/// What a menu to choose from is about.
 enum Offer {
     Files {
         files: Vec<PathBuf>,
@@ -73,8 +73,12 @@ enum Offer {
         /// For Finder's own search, when there are more than the menu shows.
         more: Option<String>,
     },
-    Script(Mode),
+    /// Something registered, with what goes into its blank.
+    Run(Mode, Option<String>),
 }
+
+/// More than any menu has entries.
+const ENTRIES: usize = 100;
 
 pub struct App {
     pub mtm: MainThreadMarker,
@@ -86,7 +90,10 @@ pub struct App {
     purpose: Cell<Purpose>,
     /// [`hotkey::keys_pressed`] when the assist key went down.
     typed: Cell<u32>,
-    offered: RefCell<Option<Offer>>,
+    /// The latest offer and its number. A menu can still be open when the next
+    /// one comes, and its entries must not count as an answer to that.
+    offered: RefCell<Option<(usize, Offer)>>,
+    offers: Cell<usize>,
     http: Arc<Http>,
     overlay: Overlay,
     tray: Tray,
@@ -103,7 +110,8 @@ pub struct App {
     target: RefCell<Option<Target>>,
     title: RefCell<Arc<Mutex<Option<String>>>>,
     engine: RefCell<Option<JoinHandle<Option<LocalRun>>>>,
-    job_provider: Cell<Provider>,
+    /// Who worked on the latest recording, for the history.
+    who: RefCell<String>,
 
     settings: RefCell<Option<SettingsWindow>>,
     history: RefCell<Option<HistoryWindow>>,
@@ -121,8 +129,8 @@ impl App {
     pub fn start(mtm: MainThreadMarker, cfg: Config) -> &'static App {
         let menu_target = MenuTarget::new(mtm);
         menu::install_main(mtm, &menu_target, &cfg);
-        let overlay =
-            Overlay::new(mtm, cfg.provider(), cfg.overlay_pos(), &cfg.t("tooltip_hold_key"));
+        let ring = overlay::color_of(cfg.speech(), cfg.ai());
+        let overlay = Overlay::new(mtm, ring, cfg.overlay_pos(), &cfg.t("tooltip_hold_key"));
         let app: &'static App = Box::leak(Box::new(App {
             mtm,
             recorder: Recorder::new(|not_started, e| {
@@ -133,6 +141,7 @@ impl App {
             purpose: Cell::new(Purpose::Dictate),
             typed: Cell::new(0),
             offered: RefCell::default(),
+            offers: Cell::new(0),
             http: Arc::new(Http::new()),
             overlay,
             tray: Tray::new(mtm, &menu_target),
@@ -144,7 +153,7 @@ impl App {
             target: RefCell::default(),
             title: RefCell::default(),
             engine: RefCell::default(),
-            job_provider: Cell::new(cfg.provider()),
+            who: RefCell::default(),
             settings: RefCell::default(),
             history: RefCell::default(),
             wizard: RefCell::default(),
@@ -317,18 +326,19 @@ impl App {
         self.offer(title, names, Offer::Files { files, open, more });
     }
 
-    pub fn offer_script(&self, mode: Mode) {
+    pub fn offer_run(&self, mode: Mode, words: Option<String>) {
         let (title, items) = {
             let c = self.cfg.borrow();
-            let name = [("name", mode.name())];
-            let title = c.tr("assist_confirm", &name);
-            (title, vec![c.tr("assist_run", &name), c.t("assist_not_run")])
+            let title = assist::confirm_text(&c.language(), &mode, words.as_deref());
+            (title, vec![c.tr("assist_run", &[("name", mode.name())]), c.t("assist_not_run")])
         };
-        self.offer(title, items, Offer::Script(mode));
+        self.offer(title, items, Offer::Run(mode, words));
     }
 
     fn offer(&self, title: String, items: Vec<String>, offer: Offer) {
-        *self.offered.borrow_mut() = Some(offer);
+        let number = self.offers.get() + 1;
+        self.offers.set(number);
+        *self.offered.borrow_mut() = Some((number, offer));
         // From a timer, not from the main queue: the menu holds up its caller
         // until it is closed, and the queue has to go on meanwhile.
         once(0.05, move || {
@@ -340,14 +350,19 @@ impl App {
                     NSEvent::mouseLocation()
                 };
                 a.hud.hide_text(&title);
-                menu::offer(&a.menu_target, &title, &items, at);
+                menu::offer(&a.menu_target, &title, &items, number * ENTRIES, at);
             });
         });
     }
 
-    pub fn picked(&self, i: usize) {
+    pub fn picked(&self, choice: usize) {
+        let (number, i) = (choice / ENTRIES, choice % ENTRIES);
+        let current = self.offered.borrow().as_ref().is_some_and(|o| o.0 == number);
+        if !current {
+            return info!("a choice from an earlier menu is ignored");
+        }
         let lang = self.cfg.borrow().language();
-        match self.offered.take() {
+        match self.offered.take().map(|o| o.1) {
             Some(Offer::Files { files, open, more }) => match (files.get(i).cloned(), more) {
                 (Some(f), _) => {
                     std::thread::spawn(move || {
@@ -361,9 +376,9 @@ impl App {
                 }
                 _ => {}
             },
-            Some(Offer::Script(mode)) if i == 0 => {
+            Some(Offer::Run(mode, words)) if i == 0 => {
                 std::thread::spawn(move || {
-                    let result = assist::carry_out(&mode, &lang);
+                    let result = assist::carry_out(&mode, words.as_deref(), &lang);
                     later(0, move |a| a.report(result, true));
                 });
             }
@@ -373,21 +388,31 @@ impl App {
 
     // ---- Pasting ----------------------------------------------------------
 
-    fn paste(&self, target: Option<Target>) {
+    /// `copied` is the state of the clipboard with the text on it.
+    fn paste(&self, target: Option<Target>, copied: isize) {
         if !target::may_paste(target.as_ref()) {
             warning!("pasting is not allowed for this app; the text is on the clipboard");
             return self.tell(&self.t("note_copied_perm"), 5000);
         }
-        let Some(t) = target else { return target::press_paste() };
+        let Some(t) = target else { return self.press_paste(copied) };
         if target::is_frontmost(t.pid) {
-            return target::press_paste();
+            return self.press_paste(copied);
         }
         info!("bringing the target app back to the front");
         if target::activate(t.pid) {
-            paste_when_front(t.pid, 40);
+            paste_when_front(t.pid, copied, 40);
         } else {
             self.tell(&self.t("note_copied_gone"), 5000);
         }
+    }
+
+    fn press_paste(&self, copied: isize) {
+        // Something else would end up in the user's document.
+        if target::clipboard() != copied {
+            warning!("the clipboard has changed; nothing is pasted");
+            return self.tell(&self.t("note_changed"), 6000);
+        }
+        target::press_paste();
     }
 
     // ---- Menus and windows ------------------------------------------------
@@ -406,9 +431,12 @@ impl App {
 
     pub fn command(&self, c: Command) {
         match c {
-            Command::Gemini => self.switch_provider(Provider::Gemini),
-            Command::Groq => self.switch_provider(Provider::Groq),
-            Command::Local => self.switch_provider(Provider::Local),
+            Command::SpeechGroq => self.switch(Some(Speech::Groq), None),
+            Command::SpeechLocal => self.switch(Some(Speech::Local), None),
+            Command::PolishOff => self.switch(None, Some(None)),
+            Command::PolishGemini => self.switch(None, Some(Some(Ai::Gemini))),
+            Command::PolishOpenRouter => self.switch(None, Some(Some(Ai::OpenRouter))),
+            Command::PolishNvidia => self.switch(None, Some(Some(Ai::Nvidia))),
             Command::Setup => {
                 let mut w = self.wizard.borrow_mut();
                 w.get_or_insert_with(|| Wizard::new(self)).show(self.mtm);
@@ -474,29 +502,49 @@ impl App {
         give_back_memory();
     }
 
-    fn switch_provider(&self, p: Provider) {
-        let saved = self.cfg.borrow_mut().set_env("AI_PROVIDER", p.id());
-        let text = {
+    /// Changes who recognizes speech or who polishes, and says at once if that
+    /// one cannot work yet.
+    fn switch(&self, speech: Option<Speech>, polish: Option<Option<Ai>>) {
+        let saved = self.cfg.borrow_mut().choose(speech, polish);
+        let (text, ms) = {
             let c = self.cfg.borrow();
-            match saved {
-                Ok(()) => c.tr("switched", &[("name", p.label())]),
-                Err(e) => c.tr("save_failed", &[("error", &e)]),
+            let no_key = |name: &str| c.tr("err_no_key", &[("name", name)]);
+            let lacks = match (speech, polish) {
+                (Some(Speech::Groq), _) if c.groq_key().is_none() => {
+                    Some(no_key(Speech::Groq.label()))
+                }
+                (Some(Speech::Local), _) if !c.speech_is_ready() => Some(c.t("err_no_model")),
+                (_, Some(Some(ai))) if c.ai_key(ai).is_none() => Some(no_key(ai.label())),
+                _ => None,
+            };
+            let done = match (speech, polish) {
+                (Some(s), _) => c.tr("switched_speech", &[("name", &ai_form::speech_name(&c, s))]),
+                (_, Some(Some(ai))) => c.tr("switched_polish", &[("name", ai.label())]),
+                _ => c.t("switched_off"),
+            };
+            match (saved, lacks) {
+                (Err(e), _) => (c.tr("save_failed", &[("error", &e)]), 5000),
+                (Ok(()), Some(l)) => (format!("{done}\n⚠️ {l}"), 6000),
+                (Ok(()), None) => (done, 2500),
             }
         };
         self.settings_changed();
-        self.tell(&text, 2000);
+        // Saving an open settings window must not undo this.
+        self.with_settings(|s| s.show_choice(&self.cfg.borrow()));
+        self.tell(&text, ms);
     }
 
     /// Brings everything on screen in line with the settings.
     pub fn settings_changed(&self) {
-        let (provider, tip, taken) = {
+        let (ring, tip, taken) = {
             let c = self.cfg.borrow();
-            (c.provider(), c.t("tooltip_hold_key"), c.assist_key_taken())
+            let ring = overlay::color_of(c.speech(), c.ai());
+            (ring, c.t("tooltip_hold_key"), c.assist_key_taken())
         };
         if taken {
             self.tell(&self.t("assist_same_key"), 8000);
         }
-        self.overlay.set_provider(provider);
+        self.overlay.set_ring(ring);
         self.overlay.set_tip(&tip);
         menu::install_main(self.mtm, &self.menu_target, &self.cfg.borrow());
     }
@@ -543,13 +591,13 @@ fn file_label(f: &std::path::Path) -> String {
 }
 
 /// Waits for the other app to come forward, for up to `tries` × 20 ms.
-fn paste_when_front(pid: i32, tries: u32) {
+fn paste_when_front(pid: i32, copied: isize, tries: u32) {
     later(20, move |a| {
         if target::is_frontmost(pid) {
             // One more moment for the app to give its text field the focus.
-            later(60, |_| target::press_paste());
+            later(60, move |a| a.press_paste(copied));
         } else if tries > 0 {
-            paste_when_front(pid, tries - 1);
+            paste_when_front(pid, copied, tries - 1);
         } else {
             warning!("the target app did not come forward");
             a.tell(&a.t("note_copied_gone"), 5000);
@@ -592,7 +640,6 @@ impl Host for Bridge<'_> {
         }
         *a.target.borrow_mut() = target;
         *a.title.borrow_mut() = title;
-        a.job_provider.set(plain.provider);
         let http = a.http.clone();
         *a.engine.borrow_mut() = Some(std::thread::spawn(move || plain.prepare(&http)));
     }
@@ -634,11 +681,11 @@ impl Host for Bridge<'_> {
         }
         let job = Job::new(&cfg, context::prompts_for(&cfg, window.as_ref()), helper_path());
         drop(cfg);
-        a.job_provider.set(job.provider);
+        *a.who.borrow_mut() = job.who();
         info!(
             "{:.1} s for {}, category {}",
             recording.stats.seconds,
-            job.provider.id(),
+            job.who(),
             job.prompts.category.as_deref().unwrap_or("-")
         );
         self.work(id, job, recording, |_, _, heard| Ok(heard));
@@ -669,26 +716,30 @@ impl Host for Bridge<'_> {
             a.tell(&shown, (4000 + 80 * shown.chars().count() as u64).min(20_000));
             return remember(a, t.text.clone(), String::new());
         }
-        let (text, auto_paste, delay) = {
+        let (mut text, auto_paste, delay) = {
             let c = a.cfg.borrow();
             let text = match t.used_for {
                 Use::Dictated => context::apply_dictionary(&t.text, &c.dictionary()),
                 _ => t.text.clone(),
             };
-            (text, c.auto_paste(), c.paste_delay_ms())
+            (clean(&text), c.auto_paste(), c.paste_delay_ms())
         };
+        let target = a.target.borrow().clone();
+        let terminal = target.as_ref().is_some_and(target::is_terminal);
+        if terminal && t.used_for == Use::Dictated {
+            // A line break there would run what was said so far.
+            text = on_one_line(&text);
+        }
         if !text.is_empty() {
             target::copy(&text);
-            let target = a.target.borrow().clone();
-            let risky = t.used_for == Use::Written
-                && text.contains('\n')
-                && target.as_ref().is_some_and(target::is_terminal);
+            let copied = target::clipboard();
+            let risky = terminal && text.contains('\n');
             if t.used_for == Use::Copied {
                 // Its note says so.
             } else if auto_paste && risky {
                 a.tell(&a.t("assist_terminal"), 5000);
             } else if auto_paste {
-                later(delay, move |a| a.paste(target));
+                later(delay, move |a| a.paste(target, copied));
             }
         }
         if let Some(note) = &t.note {
@@ -741,7 +792,7 @@ impl Bridge<'_> {
             let begun = std::time::Instant::now();
             // Only the local engine hands something over. A cloud connection
             // still being opened is not worth waiting for.
-            let prepared = (job.provider == Provider::Local)
+            let prepared = (job.speech == Speech::Local)
                 .then(|| engine.and_then(|e| e.join().ok()).flatten())
                 .flatten();
             let heard = job.run(&http, &recording.pcm, prepared);
@@ -752,7 +803,8 @@ impl Bridge<'_> {
                     t.text.chars().count(),
                     begun.elapsed().as_millis()
                 ),
-                Err(e) => warning!("no text: {e}"),
+                // The reason can quote a server's answer, so it is not logged.
+                Err(_) => warning!("no text; the history says why"),
             }
             let result = heard.and_then(|t| then(&job, &http, t));
             later(0, move |a| {
@@ -768,8 +820,8 @@ impl Bridge<'_> {
             (Job::listen(&c, helper_path()), c.assist(), c.dictionary())
         };
         let target = self.0.target.borrow().as_ref().map(|t| t.pid);
-        self.0.job_provider.set(job.provider);
-        info!("{:.1} s for {}, assist mode", recording.stats.seconds, job.provider.id());
+        *self.0.who.borrow_mut() = job.who();
+        info!("{:.1} s for {}, assist mode", recording.stats.seconds, job.who());
         self.work(id, job, recording, move |job, http, heard| {
             let text = context::apply_dictionary(&heard.text, &dictionary);
             let t = assist::request(&assist, job, http, &text, target)?;
@@ -788,10 +840,10 @@ impl Bridge<'_> {
 fn remember(a: &App, text: String, error: String) {
     static ORDER: Mutex<()> = Mutex::new(());
     let path = a.cfg.borrow().paths.history_file();
-    let provider = a.job_provider.get().id();
+    let who = a.who.borrow().clone();
     std::thread::spawn(move || {
         let _one_at_a_time = lock(&ORDER);
-        if let Err(e) = history::append(&path, &text, &error, provider) {
+        if let Err(e) = history::append(&path, &text, &error, &who) {
             warning!("could not save the history: {e}");
         }
     });

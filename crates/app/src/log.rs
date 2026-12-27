@@ -16,12 +16,17 @@ pub fn open(path: &Path) {
     if let Ok(f) = OpenOptions::new().create(true).append(true).open(path) {
         let _ = FILE.set(Mutex::new(f));
     }
-    std::panic::set_hook(Box::new(|info| write("PANIC", &info.to_string())));
+    // Where it happened, but not the message: that can quote what was said.
+    std::panic::set_hook(Box::new(|info| {
+        let place = info.location().map(ToString::to_string).unwrap_or_default();
+        write("PANIC", &place);
+    }));
 }
 
 pub fn write(level: &str, text: &str) {
     let line = format!("{} [{level}] {text}\n", now_iso());
-    eprint!("{line}");
+    // Unlike `eprint!`, this does not mind that nobody may be listening.
+    let _ = std::io::stderr().write_all(line.as_bytes());
     if let Some(f) = FILE.get() {
         let _ = lock(f).write_all(line.as_bytes());
     }

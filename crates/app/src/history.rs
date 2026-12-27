@@ -31,7 +31,7 @@ impl HistoryList {
         let search = p.field(&cfg.t("history_search"), "", &cfg.t("history_search_ph"));
         let columns = [
             (cfg.t("history_col_time"), 175.0),
-            (cfg.t("history_col_provider"), 80.0),
+            (cfg.t("history_col_provider"), 120.0),
             (cfg.t("history_col_type"), 70.0),
             (cfg.t("history_col_preview"), 380.0),
         ];

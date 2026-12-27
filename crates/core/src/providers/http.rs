@@ -9,14 +9,33 @@ const IDLE: Duration = Duration::from_secs(110);
 
 pub struct Http {
     agent: Agent,
-    /// Where the last request went and when, to know if a connection is warm.
-    last: Mutex<Option<(String, Instant)>>,
+    /// Where requests went and when, to know which connections are warm.
+    used: Mutex<Vec<(String, Instant)>>,
 }
 
 #[derive(Debug, PartialEq)]
 pub enum HttpError {
     Timeout,
     Network,
+    /// The address would send the key and the words unencrypted.
+    Unprotected,
+}
+
+/// Whether nobody on the way can read what is sent: https, or a program on
+/// this very machine (a gateway, or the test server).
+fn is_protected(base: &str) -> bool {
+    if let Some(rest) = base.strip_prefix("http://") {
+        let host = rest.split(['/', '?', '#']).next().unwrap_or("");
+        let host = host.rsplit_once(':').map_or(host, |(h, port)| {
+            if port.bytes().all(|b| b.is_ascii_digit()) {
+                h
+            } else {
+                host
+            }
+        });
+        return matches!(host, "localhost" | "127.0.0.1" | "[::1]");
+    }
+    base.starts_with("https://")
 }
 
 pub struct Reply {
@@ -41,20 +60,23 @@ impl Http {
             .user_agent("voice-in")
             .timeout_connect(Some(Duration::from_secs(10)))
             .max_idle_age(IDLE)
-            .max_idle_connections(2)
+            .max_idle_connections(4)
+            // These services never redirect. Following one would hand the key
+            // to wherever it points.
+            .max_redirects(0)
             .tls_config(TlsConfig::builder().root_certs(RootCerts::PlatformVerifier).build())
             .build()
             .new_agent();
-        Self { agent, last: Mutex::new(None) }
+        Self { agent, used: Mutex::default() }
     }
 
     /// Opens the connection while the user is still talking, so that the TLS
     /// handshake is over by the time there is something to send. Carries no key.
     pub fn warm_up(&self, base: &str) {
-        let warm = crate::lock(&self.last)
-            .as_ref()
-            .is_some_and(|(b, t)| b == base && t.elapsed() < IDLE - Duration::from_secs(20));
-        if warm {
+        let warm = crate::lock(&self.used)
+            .iter()
+            .any(|(b, t)| b == base && t.elapsed() < IDLE - Duration::from_secs(20));
+        if warm || !is_protected(base) {
             return;
         }
         let reply = self
@@ -73,7 +95,9 @@ impl Http {
     }
 
     fn used(&self, base: &str) {
-        *crate::lock(&self.last) = Some((base.to_string(), Instant::now()));
+        let mut used = crate::lock(&self.used);
+        used.retain(|(b, t)| b != base && t.elapsed() < IDLE);
+        used.push((base.to_string(), Instant::now()));
     }
 
     /// Sends a request, and again after a short wait when the server is busy or
@@ -87,6 +111,9 @@ impl Http {
         body: &[u8],
         timeout: Duration,
     ) -> Result<Reply, HttpError> {
+        if !is_protected(base) {
+            return Err(HttpError::Unprotected);
+        }
         let url = format!("{base}{path}");
         let mut wait = Duration::from_millis(400);
         for attempt in 0.. {
@@ -113,5 +140,37 @@ impl Http {
             wait *= 2;
         }
         unreachable!("the third attempt always returns")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn keys_only_travel_protected() {
+        for ok in [
+            "https://api.groq.com",
+            "http://127.0.0.1:8765",
+            "http://localhost",
+            "http://localhost:1/v1",
+            "http://[::1]:80",
+        ] {
+            assert!(is_protected(ok), "{ok}");
+        }
+        for bad in [
+            "http://api.groq.com",
+            "http://localhost.evil.example",
+            "http://localhost@evil.example",
+            "http://localhost:x@evil.example",
+            "http://127.0.0.1.evil.example:80",
+            "ftp://localhost",
+            "api.groq.com",
+            "",
+        ] {
+            assert!(!is_protected(bad), "{bad}");
+        }
+        let e = Http::new().post("http://a.example", "/", &[], b"", Duration::from_secs(1));
+        assert_eq!(e.err(), Some(HttpError::Unprotected));
     }
 }

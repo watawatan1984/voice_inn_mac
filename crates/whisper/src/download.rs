@@ -6,12 +6,11 @@ use std::time::{Duration, Instant};
 use ureq::tls::{RootCerts, TlsConfig};
 use ureq::Agent;
 
-fn agent(redirects: u32) -> Agent {
+fn agent() -> Agent {
     Agent::config_builder()
         .http_status_as_error(false)
         .user_agent("voice-in")
-        .max_redirects(redirects)
-        .max_redirects_will_error(false)
+        .max_redirects(10)
         .timeout_connect(Some(Duration::from_secs(15)))
         .timeout_recv_response(Some(Duration::from_secs(60)))
         .tls_config(TlsConfig::builder().root_certs(RootCerts::PlatformVerifier).build())
@@ -19,10 +18,15 @@ fn agent(redirects: u32) -> Agent {
         .new_agent()
 }
 
-pub fn run(url: &str, file: &Path) -> Result<(), String> {
+/// Fetches `url` into `file`, which appears only if it has the SHA-256 the app
+/// was built with. The server's word for what it sends is not asked.
+pub fn run(url: &str, file: &Path, expected: &str) -> Result<(), String> {
     // See voice-in-core for why the deprecated provider is used.
     #[allow(deprecated)]
     let _ = rustls::crypto::ring::default_provider().install_default();
+    if expected.len() != 64 {
+        return Err("the checksum is missing".into());
+    }
     if let Some(dir) = file.parent() {
         fs::create_dir_all(dir).map_err(|e| e.to_string())?;
     }
@@ -30,31 +34,33 @@ pub fn run(url: &str, file: &Path) -> Result<(), String> {
     part.push(".part");
     let part = PathBuf::from(part);
 
-    // Hugging Face states the file's SHA-256 on the answer that redirects to
-    // its storage servers.
-    let expected = checksum(url);
+    let resumed = fs::metadata(&part).is_ok_and(|m| m.len() > 0);
+    fetch_patiently(url, &part)?;
+    let fits = || hash(&part).map(|h| h.eq_ignore_ascii_case(expected)).map_err(|e| e.to_string());
+    let mut good = fits()?;
+    if !good && resumed {
+        // What an earlier attempt left behind can belong to another file.
+        fs::remove_file(&part).map_err(|e| e.to_string())?;
+        fetch_patiently(url, &part)?;
+        good = fits()?;
+    }
+    if !good {
+        let _ = fs::remove_file(&part);
+        return Err("the downloaded file is damaged; please try again".into());
+    }
+    fs::rename(&part, file).map_err(|e| e.to_string())
+}
+
+fn fetch_patiently(url: &str, part: &Path) -> Result<(), String> {
     let mut tries = 0;
     loop {
-        match fetch(url, &part) {
-            Ok(()) => break,
+        match fetch(url, part) {
+            Ok(()) => return Ok(()),
             Err(e) if tries >= 4 || !e.retry => return Err(e.message),
             Err(_) => tries += 1,
         }
         std::thread::sleep(Duration::from_secs(1 << tries));
     }
-    if let Some(expected) = expected {
-        if hash(&part).map_err(|e| e.to_string())? != expected {
-            let _ = fs::remove_file(&part);
-            return Err("the downloaded file is damaged; please try again".into());
-        }
-    }
-    fs::rename(&part, file).map_err(|e| e.to_string())
-}
-
-fn checksum(url: &str) -> Option<String> {
-    let r = agent(0).head(url).call().ok()?;
-    let tag = r.headers().get("x-linked-etag")?.to_str().ok()?.trim_matches('"').to_lowercase();
-    (tag.len() == 64 && tag.bytes().all(|b| b.is_ascii_hexdigit())).then_some(tag)
 }
 
 struct Failure {
@@ -66,7 +72,7 @@ fn fetch(url: &str, part: &Path) -> Result<(), Failure> {
     let again = |e: String| Failure { message: e, retry: true };
     let fatal = |e: std::io::Error| Failure { message: e.to_string(), retry: false };
     let have = fs::metadata(part).map_or(0, |m| m.len());
-    let mut request = agent(10).get(url);
+    let mut request = agent().get(url);
     if have > 0 {
         request = request.header("Range", format!("bytes={have}-"));
     }
@@ -74,7 +80,7 @@ fn fetch(url: &str, part: &Path) -> Result<(), Failure> {
     let status = reply.status().as_u16();
     if status == 416 {
         // Nothing left to send: either complete, or a leftover of another file.
-        // The checksum decides, so only the missing checksum needs care here.
+        // The checksum decides.
         return Ok(());
     }
     if !matches!(status, 200 | 206) {
@@ -129,7 +135,7 @@ mod tests {
     use std::net::TcpListener;
 
     /// Serves `data`, honouring ranges, and drops the first connection halfway.
-    fn server(data: &'static [u8], sum: Option<String>) -> String {
+    fn server(data: &'static [u8]) -> String {
         let l = TcpListener::bind("127.0.0.1:0").unwrap();
         let url = format!("http://{}/model.bin", l.local_addr().unwrap());
         std::thread::spawn(move || {
@@ -146,15 +152,12 @@ mod tests {
                     .nth(1)
                     .and_then(|t| t.split('-').next()?.parse().ok())
                     .unwrap_or(0);
-                if head.starts_with("head") {
-                    let tag = sum
-                        .as_ref()
-                        .map_or(String::new(), |t| format!("x-linked-etag: \"{t}\"\r\n"));
-                    let _ = write!(s, "HTTP/1.1 302 X\r\nLocation: /real\r\n{tag}Content-Length: 0\r\nConnection: close\r\n\r\n");
-                    continue;
-                }
                 gets += 1;
-                let (code, rest) = if from > 0 { (206, &data[from..]) } else { (200, data) };
+                let (code, rest) = match from {
+                    0 => (200, data),
+                    n if n >= data.len() => (416, &data[..0]),
+                    n => (206, &data[n..]),
+                };
                 let _ = write!(
                     s,
                     "HTTP/1.1 {code} X\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
@@ -182,7 +185,7 @@ mod tests {
     #[test]
     fn continues_after_an_interruption_and_checks_the_file() {
         let f = target("ok");
-        run(&server(&DATA, Some(sum())), &f).unwrap();
+        run(&server(&DATA), &f, &sum()).unwrap();
         assert_eq!(fs::read(&f).unwrap(), DATA);
         assert_eq!(fs::read_dir(f.parent().unwrap()).unwrap().count(), 1);
     }
@@ -190,7 +193,21 @@ mod tests {
     #[test]
     fn a_damaged_file_is_never_installed() {
         let f = target("bad");
-        assert!(run(&server(&DATA, Some("0".repeat(64))), &f).unwrap_err().contains("damaged"));
-        assert!(!f.exists());
+        assert!(run(&server(&DATA), &f, &"0".repeat(64)).unwrap_err().contains("damaged"));
+        assert!(run(&server(&DATA), &f, "").unwrap_err().contains("checksum"));
+        assert_eq!(fs::read_dir(f.parent().unwrap()).unwrap().count(), 0);
+    }
+
+    #[test]
+    fn leftovers_of_another_file_do_no_harm() {
+        // Longer than the real file, so the server has nothing more to send;
+        // and shorter, so the real file would be stuck onto it.
+        for (name, size) in [("long", 400_000), ("short", 1000)] {
+            let f = target(name);
+            fs::create_dir_all(f.parent().unwrap()).unwrap();
+            fs::write(f.with_file_name("model.bin.part"), vec![1; size]).unwrap();
+            run(&server(&DATA), &f, &sum()).unwrap();
+            assert_eq!(fs::read(&f).unwrap(), DATA);
+        }
     }
 }

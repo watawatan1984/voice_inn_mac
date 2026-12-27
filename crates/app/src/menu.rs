@@ -1,6 +1,7 @@
 //! The menu bar icon and its menu, the button's own menu, and the hidden main
 //! menu that makes ⌘C and ⌘V work in text fields.
 
+use crate::ai_form::{polish_choices, polish_name, speech_name};
 use crate::app;
 use crate::assist;
 use crate::overlay::draw_centered;
@@ -10,15 +11,18 @@ use objc2::runtime::{Bool, ProtocolObject, Sel};
 use objc2::{define_class, msg_send, sel, MainThreadMarker, MainThreadOnly};
 use objc2_app_kit::*;
 use objc2_foundation::*;
-use voice_in_core::config::{Config, Provider};
+use voice_in_core::config::{Ai, Config, Speech};
 use voice_in_core::session::Status;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 #[repr(isize)]
 pub enum Command {
-    Gemini = 1,
-    Groq,
-    Local,
+    SpeechGroq = 1,
+    SpeechLocal,
+    PolishOff,
+    PolishGemini,
+    PolishOpenRouter,
+    PolishNvidia,
     Setup,
     Settings,
     History,
@@ -28,10 +32,13 @@ pub enum Command {
     Quit,
 }
 
-const COMMANDS: [Command; 10] = [
-    Command::Gemini,
-    Command::Groq,
-    Command::Local,
+const COMMANDS: [Command; 13] = [
+    Command::SpeechGroq,
+    Command::SpeechLocal,
+    Command::PolishOff,
+    Command::PolishGemini,
+    Command::PolishOpenRouter,
+    Command::PolishNvidia,
     Command::Setup,
     Command::Settings,
     Command::History,
@@ -41,7 +48,7 @@ const COMMANDS: [Command; 10] = [
     Command::Quit,
 ];
 
-/// Numbers from here on are places in the list last given to [`offer`].
+/// Numbers from here on are choices in a menu made by [`offer`].
 const PICK: isize = 10_000;
 
 define_class!(
@@ -121,20 +128,36 @@ pub fn fill_tray(menu: &NSMenu, t: &MenuTarget, cfg: &Config, permissions_missin
     if !scripts.is_empty() {
         separator(menu);
     }
-    let now = cfg.provider();
-    let current = plain(menu.mtm(), &cfg.tr("tray_current", &[("provider", now.id())]));
-    current.setEnabled(false);
-    menu.addItem(&current);
-    separator(menu);
-    for (key, c, p) in [
-        ("tray_switch_gemini", Command::Gemini, Provider::Gemini),
-        ("tray_switch_groq", Command::Groq, Provider::Groq),
-        ("tray_switch_local", Command::Local, Provider::Local),
-    ] {
-        let item = t.add(menu, &cfg.t(key), c);
-        if p == now {
+    let heading = |key: &str| {
+        let item = plain(menu.mtm(), &cfg.t(key));
+        item.setEnabled(false);
+        menu.addItem(&item);
+    };
+    let choice = |name: &str, c: Command, on: bool| {
+        let item = t.add(menu, name, c);
+        item.setIndentationLevel(1);
+        if on {
             item.setState(NSControlStateValueOn);
         }
+    };
+    heading("menu_speech");
+    for s in Speech::ALL {
+        let c = match s {
+            Speech::Groq => Command::SpeechGroq,
+            Speech::Local => Command::SpeechLocal,
+        };
+        choice(&speech_name(cfg, s), c, s == cfg.speech());
+    }
+    separator(menu);
+    heading("menu_polish");
+    for ai in polish_choices() {
+        let c = match ai {
+            None => Command::PolishOff,
+            Some(Ai::Gemini) => Command::PolishGemini,
+            Some(Ai::OpenRouter) => Command::PolishOpenRouter,
+            Some(Ai::Nvidia) => Command::PolishNvidia,
+        };
+        choice(&polish_name(cfg, ai), c, ai == cfg.ai());
     }
     separator(menu);
     if permissions_missing {
@@ -161,13 +184,14 @@ pub fn context(t: &MenuTarget, cfg: &Config) -> Retained<NSMenu> {
 }
 
 /// Opens a menu to choose from, with its top left corner at `at`. The choice
-/// goes to `App::picked`. Returns when the menu is closed.
-pub fn offer(t: &MenuTarget, title: &str, items: &[String], at: NSPoint) {
+/// goes to `App::picked` as `first` plus its place in the list. Returns when
+/// the menu is closed.
+pub fn offer(t: &MenuTarget, title: &str, items: &[String], first: usize, at: NSPoint) {
     let menu = NSMenu::new(t.mtm());
     menu.addItem(&plain(t.mtm(), title));
     separator(&menu);
     for (i, item) in items.iter().enumerate() {
-        t.add_tag(&menu, item, PICK + i as isize);
+        t.add_tag(&menu, item, PICK + (first + i) as isize);
     }
     menu.popUpMenuPositioningItem_atLocation_inView(None, at, None);
 }

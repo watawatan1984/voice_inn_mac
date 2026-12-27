@@ -1,31 +1,31 @@
-//! The first-run wizard. Same pages as before, plus one for the permissions
-//! macOS asks for.
+//! The first-run wizard: language, who recognizes speech, who polishes the
+//! text, microphone, keys, and the permissions macOS asks for.
 
+use crate::ai_form::{PolishForm, SpeechForm, Values};
 use crate::app::{self, device_choices, App};
 use crate::permissions::PermissionRows;
 use crate::recorder::Input;
 use crate::settings::{
-    close_later, hold_key_names, language_index, language_names, provider_names, RECORD_SECONDS,
+    close_later, hold_key_names, language_index, language_names, RECORD_SECONDS,
 };
-use crate::ui::{Actions, Number, Page, Popup, Secret, Ticker, Win};
+use crate::ui::{self, Actions, Number, Page, Popup, Ticker, Win};
 use objc2::rc::Retained;
 use objc2::MainThreadMarker;
 use objc2_app_kit::*;
 use objc2_foundation::{ns_string, NSString};
 use serde_json::{json, Value};
-use voice_in_core::config::{Config, HoldKey, InputDevice, Provider};
+use voice_in_core::config::{Config, HoldKey, InputDevice};
 use voice_in_core::i18n::LANGUAGES;
 
 const W: f64 = 680.0;
 const H: f64 = 500.0;
-const LAST: usize = 6;
+/// The page where someone from an earlier version starts.
+const SPEECH: usize = 2;
+const LAST: usize = 7;
 
 /// Answers so far; written to the settings only at the end.
 struct Answers {
-    provider: Provider,
-    gemini_model: String,
-    gemini_key: String,
-    groq_key: String,
+    ai: Values,
     device: Value,
     hold_key: HoldKey,
     max_seconds: u32,
@@ -35,15 +35,8 @@ struct Answers {
 enum Fields {
     None,
     Language(Popup),
-    Provider {
-        provider: Popup,
-        gemini_model: Retained<NSTextField>,
-        gemini_key: Secret,
-        groq_key: Secret,
-        note: Retained<NSTextField>,
-        download: Retained<NSButton>,
-        status: Retained<NSTextField>,
-    },
+    Speech(SpeechForm),
+    Polish(PolishForm),
     Device {
         device: Popup,
         ids: Vec<Value>,
@@ -81,10 +74,7 @@ impl Wizard {
             });
         });
         let answers = Answers {
-            provider: cfg.provider(),
-            gemini_model: cfg.gemini_model(),
-            gemini_key: cfg.gemini_key().unwrap_or_default(),
-            groq_key: cfg.groq_key().unwrap_or_default(),
+            ai: Values::new(&cfg),
             device: match cfg.input_device() {
                 InputDevice::Id(id) => json!(id),
                 InputDevice::Index(i) => json!(i),
@@ -94,9 +84,10 @@ impl Wizard {
             max_seconds: cfg.max_record_seconds(),
             auto_paste: cfg.auto_paste(),
         };
-        let mut w = Self { win, page: 0, answers, fields: Fields::None, actions: None };
+        let page = if cfg.is_from_before() { SPEECH } else { 0 };
+        let mut w = Self { win, page, answers, fields: Fields::None, actions: None };
         a.download.forget_result();
-        w.build(a.mtm, &cfg, &a.download.text(&cfg));
+        w.build(a, &cfg);
         w
     }
 
@@ -111,13 +102,12 @@ impl Wizard {
     }
 
     fn rebuild(&mut self, a: &'static App) {
-        let cfg = a.cfg.borrow();
-        self.build(a.mtm, &cfg, &a.download.text(&cfg));
+        self.build(a, &a.cfg.borrow());
     }
 
-    fn build(&mut self, mtm: MainThreadMarker, cfg: &Config, download_text: &str) {
+    fn build(&mut self, a: &App, cfg: &Config) {
         let t = |k: &str| cfg.t(k);
-        let mut p = Page::new(mtm, W, H);
+        let mut p = Page::new(a.mtm, W, H);
         p.gap(12.0);
         self.win.window.setTitle(&NSString::from_str(&t("setup_title")));
         self.fields = match self.page {
@@ -135,8 +125,35 @@ impl Wizard {
                 p.paragraph(&t("setup_welcome_body"), 14.0);
                 Fields::None
             }
-            2 => self.provider_page(&mut p, cfg, download_text),
+            SPEECH => {
+                p.heading(&t("setup_speech_title"));
+                if cfg.is_from_before() {
+                    p.paragraph(&t("setup_split"), 13.0);
+                }
+                let f = SpeechForm::add(
+                    &mut p,
+                    cfg,
+                    &self.answers.ai,
+                    act(|w, a| {
+                        if let Fields::Speech(f) = &w.fields {
+                            f.show(&a.cfg.borrow());
+                        }
+                    }),
+                    act(Self::start_download),
+                );
+                f.show_download(a);
+                Fields::Speech(f)
+            }
             3 => {
+                p.heading(&t("setup_polish_title"));
+                let changed = act(|w, a| {
+                    if let Fields::Polish(f) = &w.fields {
+                        f.show(&a.cfg.borrow());
+                    }
+                });
+                Fields::Polish(PolishForm::add(&mut p, cfg, &self.answers.ai, changed))
+            }
+            4 => {
                 p.heading(&t("setup_mic_title"));
                 let (names, mut ids, _) = device_choices(cfg);
                 if let Some(first) = ids.first_mut() {
@@ -155,7 +172,7 @@ impl Wizard {
                 let bar = p.meter(&t("setup_mic_test"), &button);
                 Fields::Device { device, ids, button, bar, ticker: None }
             }
-            4 => {
+            5 => {
                 p.heading(&t("setup_controls_title"));
                 let at = HoldKey::ALL.iter().position(|k| *k == self.answers.hold_key).unwrap_or(0);
                 let hold_key = p.popup(&t("setup_hold_key"), &hold_key_names(cfg), at);
@@ -167,7 +184,7 @@ impl Wizard {
                 let auto_paste = p.checkbox(&t("setup_auto_paste"), self.answers.auto_paste);
                 Fields::Controls { hold_key, max_seconds, auto_paste }
             }
-            5 => {
+            6 => {
                 let rows = PermissionRows::add(&mut p, cfg);
                 let tick = Ticker::new(1.0, || {
                     app::with(|a| {
@@ -205,64 +222,22 @@ impl Wizard {
         if let Some(old) = self.actions.replace(actions) {
             old.release_later();
         }
-        if let Fields::Provider { .. } = self.fields {
-            self.provider_changed();
-        }
-    }
-
-    fn provider_page(&self, p: &mut Page, cfg: &Config, download_text: &str) -> Fields {
-        let t = |k: &str| cfg.t(k);
-        let a = &self.answers;
-        p.heading(&t("setup_provider_title"));
-        let at = Provider::ALL.iter().position(|x| *x == a.provider).unwrap_or(0);
-        let provider = p.popup(&t("setup_provider"), &provider_names(), at);
-        p.on_change(&provider, act(|w, _| w.provider_changed()));
-        let gemini_model = p.field(&t("setup_gemini_model"), &a.gemini_model, "");
-        let gemini_key = p.secret(&t("setup_gemini_key"), &a.gemini_key, &t("key_ph_gemini"));
-        let groq_key = p.secret(&t("setup_groq_key"), &a.groq_key, &t("key_ph_groq"));
-        p.gap(6.0);
-        let note = p.paragraph(&t("setup_local_note"), 13.0);
-        let download = p.button(&t("setup_download_model"), act(|w, a| w.start_download(a)));
-        p.row_button("", &download);
-        let status = p.status("");
-        status.setStringValue(&NSString::from_str(download_text));
-        Fields::Provider { provider, gemini_model, gemini_key, groq_key, note, download, status }
-    }
-
-    fn provider_changed(&mut self) {
-        let Fields::Provider {
-            provider,
-            gemini_model,
-            gemini_key,
-            groq_key,
-            note,
-            download,
-            status,
-        } = &self.fields
-        else {
-            return;
-        };
-        let p = Provider::ALL[provider.index()];
-        gemini_model.setEnabled(p == Provider::Gemini);
-        gemini_key.enable(p == Provider::Gemini);
-        groq_key.enable(p == Provider::Groq);
-        note.setHidden(p != Provider::Local);
-        download.setHidden(p != Provider::Local);
-        status.setHidden(p != Provider::Local);
     }
 
     fn start_download(&mut self, a: &'static App) {
+        // The model named on screen.
+        let Fields::Speech(f) = &self.fields else { return };
+        if let Err(e) = a.cfg.borrow_mut().update(json!({"local": f.local()})) {
+            a.tell(&a.cfg.borrow().tr("save_failed", &[("error", &e)]), 5000);
+        }
+        a.download.forget_result();
         a.download.start(&a.cfg.borrow());
         self.show_download();
     }
 
     pub fn show_download(&mut self) {
-        if let Fields::Provider { status, download, .. } = &self.fields {
-            app::with(|a| {
-                let text = a.download.text(&a.cfg.borrow());
-                status.setStringValue(&NSString::from_str(&text));
-                download.setEnabled(!a.download.is_running());
-            });
+        if let Fields::Speech(f) = &self.fields {
+            app::with(|a| f.show_download(a));
         }
     }
 
@@ -310,12 +285,8 @@ impl Wizard {
         self.win.commit_editing();
         let a = &mut self.answers;
         match &self.fields {
-            Fields::Provider { provider, gemini_model, gemini_key, groq_key, .. } => {
-                a.provider = Provider::ALL[provider.index()];
-                a.gemini_model = gemini_model.stringValue().to_string();
-                a.gemini_key = gemini_key.value();
-                a.groq_key = groq_key.value();
-            }
+            Fields::Speech(f) => f.read(&mut a.ai),
+            Fields::Polish(f) => f.read(&mut a.ai),
             Fields::Device { device, ids, .. } => {
                 a.device = ids.get(device.index()).cloned().unwrap_or(Value::Null);
             }
@@ -332,6 +303,16 @@ impl Wizard {
     fn turn(&mut self, a: &'static App, by: isize) {
         self.keep();
         a.recorder.meter_off();
+        // Going on without a key would end in an app that fails every time.
+        let lacks = match self.fields {
+            Fields::Speech(_) if by > 0 => self.answers.ai.speech_lacks_key(),
+            Fields::Polish(_) if by > 0 => self.answers.ai.polish_lacks_key(),
+            _ => None,
+        };
+        if let Some(name) = lacks {
+            let text = a.cfg.borrow().tr("setup_needs_key", &[("name", name)]);
+            return ui::sheet(&self.win.window, &a.t("warning_title"), &text, &[&a.t("ok")], || {});
+        }
         if self.page == LAST && by > 0 {
             let result = self.write(&mut a.cfg.borrow_mut());
             a.settings_changed();
@@ -347,14 +328,7 @@ impl Wizard {
 
     fn write(&self, cfg: &mut Config) -> Result<(), String> {
         let w = &self.answers;
-        cfg.set_env("AI_PROVIDER", w.provider.id())?;
-        cfg.set_env("GEMINI_MODEL", &w.gemini_model)?;
-        if !w.groq_key.is_empty() {
-            cfg.set_env("GROQ_API_KEY", &w.groq_key)?;
-        }
-        if !w.gemini_key.is_empty() {
-            cfg.set_env("GEMINI_API_KEY", &w.gemini_key)?;
-        }
+        w.ai.save(cfg)?;
         cfg.update(json!({"audio": {
             "input_device": w.device,
             "max_record_seconds": w.max_seconds,

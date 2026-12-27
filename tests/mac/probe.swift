@@ -113,6 +113,14 @@ case "command":  // KEYCODE, with Command
         e.post(tap: .cghidEventTap)
         usleep(50_000)
     }
+case "titles":  // PID: of its windows
+    var v: CFTypeRef?
+    AXUIElementCopyAttributeValue(AXUIElementCreateApplication(pid_t(a[2])!), kAXWindowsAttribute as CFString, &v)
+    for w in v as? [AXUIElement] ?? [] {
+        var t: CFTypeRef?
+        AXUIElementCopyAttributeValue(w, kAXTitleAttribute as CFString, &t)
+        print(t as? String ?? "")
+    }
 case "front": print(NSWorkspace.shared.frontmostApplication?.bundleIdentifier ?? "-")
 case "text": print(text(of: a[2]))
 case "wait-text":  // BUNDLE NEEDLE SECONDS: prints the time the text was there
@@ -151,6 +159,14 @@ case "drag":  // X Y DX DY, from the top left of the screen
     mouse(.leftMouseDown, CGPoint(x: x, y: y))
     for i in 1...10 { mouse(.leftMouseDragged, CGPoint(x: x + dx * Double(i) / 10, y: y + dy * Double(i) / 10)) }
     mouse(.leftMouseUp, CGPoint(x: x + dx, y: y + dy))
+case "click":  // where the pointer is, with Command
+    let p = CGEvent(source: nil)!.location
+    for t in [CGEventType.leftMouseDown, .leftMouseUp] {
+        let e = CGEvent(mouseEventSource: CGEventSource(stateID: .hidSystemState), mouseType: t, mouseCursorPosition: p, mouseButton: .left)!
+        e.flags = CGEventFlags(rawValue: masks[54]!)
+        e.post(tap: .cghidEventTap)
+        usleep(50_000)
+    }
 case "level":  // SECONDS: how loud the default input is
     let engine = AVAudioEngine()
     let input = engine.inputNode

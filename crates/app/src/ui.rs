@@ -463,6 +463,19 @@ impl Page {
         f
     }
 
+    /// A field that suggests values and takes any other as well.
+    pub fn combo(&mut self, label: &str, value: &str, choices: &[&str]) -> Combo {
+        let c = NSComboBox::new(self.mtm);
+        for s in choices {
+            // SAFETY: strings are what a combo box shows.
+            unsafe { c.addItemWithObjectValue(&NSString::from_str(s)) };
+        }
+        c.setNumberOfVisibleItems(choices.len() as NSInteger);
+        c.setStringValue(&NSString::from_str(value));
+        self.row(label, 26.0, &[(&c, 0.0)]);
+        Combo(c)
+    }
+
     pub fn secret(&mut self, label: &str, value: &str, hint: &str) -> Secret {
         let y = self.y;
         let plain = self.field(label, value, hint);
@@ -526,15 +539,50 @@ impl Page {
         m
     }
 
-    pub fn status(&mut self, label: &str) -> Retained<NSTextField> {
-        let t = self.text("");
-        self.row(label, 34.0, &[(&t, 0.0)]);
-        t
-    }
-
     pub fn row_button(&mut self, label: &str, b: &NSButton) {
         let w = b.fittingSize().width + 16.0;
         self.row(label, 28.0, &[(b, w)]);
+    }
+
+    /// A button with room for its result next to it.
+    pub fn button_status(&mut self, b: &NSButton) -> Retained<NSTextField> {
+        let t = self.text("");
+        let w = b.fittingSize().width + 16.0;
+        self.row("", 34.0, &[(b, w), (&t, 0.0)]);
+        t
+    }
+
+    /// Small print of up to so many lines, filled in later.
+    pub fn note(&mut self, lines: usize) -> Retained<NSTextField> {
+        let t = self.text("");
+        t.setFont(Some(&NSFont::systemFontOfSize(11.0)));
+        t.setTextColor(Some(&NSColor::secondaryLabelColor()));
+        let x = MARGIN + LABEL_W + GAP;
+        let h = 15.0 * lines as f64;
+        self.put(&t, x, self.y - 4.0, self.width - MARGIN - x, h);
+        self.y += h + GAP - 4.0;
+        t
+    }
+
+    /// An empty page as wide as this one, for [`Self::stack`].
+    pub fn inner(&self) -> Page {
+        let mut p = Page::new(self.mtm, self.width, 0.0);
+        p.y = 0.0;
+        p
+    }
+
+    /// Puts several pages in the same place. One of them is shown at a time.
+    pub fn stack(&mut self, pages: Vec<Page>) -> Stack {
+        let h = pages.iter().map(|p| p.y).fold(0.0, f64::max);
+        let mut views = Vec::new();
+        for p in pages {
+            self.put(&p.view, 0.0, self.y, self.width, h);
+            self.actions.extend(p.actions);
+            self.typing.extend(p.typing);
+            views.push(p.view);
+        }
+        self.y += h;
+        Stack(views)
     }
 
     pub fn caption(&mut self, s: &str) {
@@ -561,6 +609,24 @@ impl Page {
 fn height(t: &NSTextField, width: f64) -> f64 {
     t.setPreferredMaxLayoutWidth(width);
     t.sizeThatFits(NSSize::new(width, 10_000.0)).height.max(17.0).ceil()
+}
+
+pub struct Stack(Vec<Retained<Flipped>>);
+
+impl Stack {
+    pub fn show(&self, i: usize) {
+        for (n, v) in self.0.iter().enumerate() {
+            v.setHidden(n != i);
+        }
+    }
+}
+
+pub struct Combo(Retained<NSComboBox>);
+
+impl Combo {
+    pub fn value(&self) -> String {
+        self.0.stringValue().to_string().trim().to_string()
+    }
 }
 
 #[derive(Clone)]
@@ -595,8 +661,8 @@ impl Popup {
         usize::try_from(self.0.indexOfSelectedItem()).unwrap_or(0)
     }
 
-    pub fn enable(&self, on: bool) {
-        self.0.setEnabled(on);
+    pub fn select(&self, i: usize) {
+        self.0.selectItemAtIndex(i as NSInteger);
     }
 }
 
@@ -623,11 +689,6 @@ impl Secret {
         self.plain.setHidden(!show);
         self.hidden.setHidden(show);
     }
-
-    pub fn enable(&self, on: bool) {
-        self.plain.setEnabled(on);
-        self.hidden.setEnabled(on);
-    }
 }
 
 #[derive(Clone, Copy)]
@@ -651,7 +712,8 @@ pub struct Number {
 impl Number {
     pub fn value(&self) -> f64 {
         let typed = self.field.stringValue().to_string();
-        let v = typed.trim().parse().unwrap_or_else(|_| self.stepper.doubleValue());
+        let v = typed.trim().parse().ok().filter(|v: &f64| v.is_finite());
+        let v = v.unwrap_or_else(|| self.stepper.doubleValue());
         let p = 10f64.powi(self.spec.decimals as i32);
         ((v * p).round() / p).clamp(self.spec.min, self.spec.max)
     }

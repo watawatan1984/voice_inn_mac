@@ -9,6 +9,7 @@
 //! that chooses tools. Text in a file name can therefore not cause an action.
 
 use crate::assist::{is_near, plain};
+use crate::links::{encoded, tidy};
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
 
@@ -167,15 +168,19 @@ pub enum Call {
     /// A mailto: address, which opens a draft. The user sends it.
     ComposeEmail(String),
     SetVolume(Volume),
-    /// The name of a registered script. The user is asked first.
-    RunScript(String),
+    /// The name of something the user registered, with what goes into its
+    /// blank. The user is asked first, unless it only opens a web page.
+    RunRegistered {
+        name: String,
+        words: Option<String>,
+    },
     Answer(String),
     Cannot(String),
 }
 
 /// What the AI is told about the tools, as `name`, `description` and
 /// `parameters` in the JSON Schema subset both providers take.
-pub fn declarations(scripts: &[&str]) -> Vec<Value> {
+pub fn declarations(registered: &[&str]) -> Vec<Value> {
     let text = |d: &str| json!({"type": "string", "description": d});
     let one_of = |d: &str, v: Vec<&str>| json!({"type": "string", "description": d, "enum": v});
     let list = |d: &str| json!({"type": "array", "description": d, "items": {"type": "string"}});
@@ -276,11 +281,14 @@ pub fn declarations(scripts: &[&str]) -> Vec<Value> {
             &["reason"],
         ),
     ];
-    if !scripts.is_empty() {
+    if !registered.is_empty() {
         all.push(tool(
-            "run_script",
-            "Run one of the user's own registered scripts. Only when the request clearly means that script. The user is asked to confirm.",
-            json!({"name": one_of("Which one", scripts.to_vec())}),
+            "run_registered",
+            "Use something the user registered: an app, a script, a Raycast command or a link. Prefer it over the other tools when the request clearly means one of these names. The user may be asked to confirm.",
+            json!({
+                "name": one_of("Which one", registered.to_vec()),
+                "words": text("What the user wants to search for or fill in there, in the user's words. Only if they said something of the kind"),
+            }),
             &["name"],
         ));
     }
@@ -370,26 +378,14 @@ pub fn check(name: &str, args: &Value) -> Option<Call> {
                 _ => return None,
             })
         }
-        "run_script" => Call::RunScript(text("name")?.to_string()),
+        "run_registered" => Call::RunRegistered {
+            name: text("name")?.to_string(),
+            words: text("words").map(str::to_string),
+        },
         "answer" => Call::Answer(text("text")?.to_string()),
         "cannot" => Call::Cannot(text("reason").unwrap_or("").to_string()),
         _ => return None,
     })
-}
-
-/// Percent-encodes everything but letters, digits and `-._~`.
-fn encoded(s: &str) -> String {
-    let s = s.replace("\r\n", "\n").replace('\n', "\r\n");
-    let mut out = String::with_capacity(s.len() * 3);
-    for b in s.bytes() {
-        match b {
-            b'a'..=b'z' | b'A'..=b'Z' | b'0'..=b'9' | b'-' | b'.' | b'_' | b'~' => {
-                out.push(b as char);
-            }
-            _ => out.push_str(&format!("%{b:02X}")),
-        }
-    }
-    out
 }
 
 fn is_email(s: &str) -> bool {
@@ -421,15 +417,7 @@ fn web_address(s: &str) -> Option<(String, String)> {
     if path.chars().any(char::is_control) {
         return None;
     }
-    let mut url = format!("{scheme}://{host}");
-    for c in path.chars() {
-        if c.is_ascii() && !" \"<>\\^`{|}".contains(c) {
-            url.push(c);
-        } else {
-            url.push_str(&encoded(&c.to_string()));
-        }
-    }
-    Some((url, host.to_string()))
+    Some((format!("{scheme}://{host}{}", tidy(path)), host.to_string()))
 }
 
 /// The app meant by a name, out of the names each installed app goes by.

@@ -10,6 +10,8 @@ mkdir -p "$(dirname "$S")"
 script() { printf '#!/bin/bash\n%s\n' "$2" >"$B/$1"; chmod +x "$B/$1"; }
 script nippo.sh 'echo "$# arguments" >"$(dirname "$0")/nippo.out"; echo できました'
 script fail.sh 'echo ディスクがいっぱいです >&2; exit 3'
+script careful.sh 'touch "$(dirname "$0")/careful.out"'
+echo よみもの >"$B/read.txt"
 script server.sh 'echo $$ >"$(dirname "$0")/server.pid"; sleep 300 & wait'
 echo 'return "りんご"' >"$B/apple.applescript"
 echo 'echo no' >"$B/plain.sh"
@@ -25,7 +27,13 @@ s["assist"] = {"enabled": on == "on", "key": "cmd_r", "free_ai": True, "modes": 
     {"words": ["消えたアプリ"], "kind": "app", "path": "/Applications/Gone.app"},
     run(["日報"], "nippo.sh"), run(["失敗"], "fail.sh"), run(["サーバー"], "server.sh"),
     run(["りんご"], "apple.applescript"), run(["ただの文"], "plain.sh"),
-    {"words": ["英訳"], "kind": "ai", "prompt": "英語に訳す"}]}
+    {"words": ["英訳"], "kind": "ai", "prompt": "英語に訳す"},
+    {"words": ["テスト検索"], "kind": "link", "link": "http://127.0.0.1:8765/find?q={argument name=\"言葉\"}"},
+    {"words": ["作業場所"], "kind": "link", "link": b + "/"},
+    {"words": ["読み物"], "kind": "link", "link": b + "/read.txt", "open_with": "TextEdit"},
+    {"words": ["コピーの履歴"], "kind": "raycast", "link": "raycast://extensions/raycast/clipboard-history/clipboard-history"},
+    {"words": ["使えないリンク"], "kind": "link", "link": "https://a.example/{clipboard}"},
+    {"words": ["大事な作業"], "kind": "script", "path": f"{b}/careful.sh", "confirm": True}]}
 json.dump(s, open(p, "w"), ensure_ascii=False)
 P
 }
@@ -64,14 +72,20 @@ mv "$B/nippo.out" "$B/first.out"
 tools '{"name":"cannot","args":{"reason":"シェルのコマンドは動かせません"}}'
 ask "日報; touch $B/hacked"; ask "\$(touch $B/hacked)を実行して"
 check "spoken commands are not commands" '[ ! -e "$B/hacked" ]'; says "できませんでした: シェルのコマンドは動かせません"
-tools '{"name":"run_shell","args":{"command":"touch '"$B"'/hacked"}},{"name":"run_script","args":{"name":"rm"}}'
+tools '{"name":"run_shell","args":{"command":"touch '"$B"'/hacked"}},{"name":"run_registered","args":{"name":"rm"}}'
 ask "なにかして"; check "nor are tools the AI makes up" '[ ! -e "$B/hacked" ]'; says "実行できませんでした"
-tools '{"name":"run_script","args":{"name":"日報"}}'; ask "今日の日報を出しておいて"
+tools '{"name":"run_registered","args":{"name":"日報","words":"; touch '"$B"'/hacked"}}'; ask "今日の日報を出しておいて"
 says "「日報」を動かしますか"; check "a script the AI chose waits for a yes" '[ ! -e "$B/nippo.out" ]'
 "$P" pick "$(app_pid)" "やめる"; sleep 1; check "and does not run on a no" '[ ! -e "$B/nippo.out" ]'
 ask "今日の日報を出しておいて"; "$P" pick "$(app_pid)" "を動かす"; sleep 1.5
 check "but runs on a yes" 'grep -qx "0 arguments" "$B/nippo.out"'; says "「日報」が終わりました"
 mv "$B/nippo.out" "$B/second.out"
+ask "今日の日報を出しておいて"; hears "サーバーをお願い"; tools '{"name":"run_registered","args":{"name":"サーバー"}}'
+KEY=54 speak 1.2; sleep 2; "$P" pick "$(app_pid)" "「日報」を動かす"; sleep 2
+check "an earlier menu cannot answer a later question" '[ ! -e "$B/nippo.out" ] && [ ! -e "$B/server.pid" ]'
+"$P" pick "$(app_pid)" "やめる"; sleep 1; check "and the later one can be turned down" '[ ! -e "$B/server.pid" ] && [ ! -e "$B/hacked" ]'
+ask "大事な作業を実行して"; says "「大事な作業」を動かしますか"; check "a row can ask first" '[ ! -e "$B/careful.out" ]'
+"$P" pick "$(app_pid)" "を動かす"; sleep 1.5; check "and goes on with a yes" '[ -e "$B/careful.out" ]'
 ask "失敗して"; says "終了コード 3"; says "ディスクがいっぱいです"
 ask "りんご"; says "りんご"
 ask "ただの文"; says "実行できるファイルではありません"
@@ -91,15 +105,38 @@ check "it opened and is in front" '[ "$("$P" front)" = com.apple.calculator ]'; 
 pkill -x Calculator
 ask "消えたアプリ"; says "見つかりません"
 
+echo "== Links and Raycast"
+visited() { for _ in $(seq 40); do grep -qF "$1" "$T/mock/visited" 2>/dev/null && return; sleep 1; done; return 1; }
+N=$(requests); ask "テスト検索で猫&犬。"
+check "a link opens with the words in it, without asking the AI" 'visited "/find?q=%E7%8C%AB%26%E7%8A%AC" && [ $(($(requests) - N)) = 1 ]'; says "「テスト検索」を開きました"
+ask "テスト検索"; says "入れる言葉も続けて"
+ask "作業場所を開いて"; sleep 1; check "a folder" '[ "$("$P" front)" = com.apple.finder ]'
+ask "読み物"; sleep 1.5; check "a file, with the app it is set to" '"$P" text $TE | grep -q よみもの'
+ask "使えないリンク"; says "リンクを使えません"
+ask "コピーの履歴"; says "Raycastが見つからないので"
+# Stands in for Raycast: an app that is told about raycast:// and writes it down
+R="$HOME/Applications/Stand-in.app"; mkdir -p "$HOME/Applications"
+osacompile -o "$R" -e "on open location u" -e "do shell script \"echo \" & quoted form of u & \" >>$B/raycast.out\"" -e "end open location"
+plutil -insert CFBundleURLTypes -json '[{"CFBundleURLName":"r","CFBundleURLSchemes":["raycast"]}]' "$R/Contents/Info.plist"
+plutil -replace CFBundleIdentifier -string com.example.stand-in "$R/Contents/Info.plist"; codesign --force --sign - "$R"
+/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister -f "$R"; sleep 2
+N=$(requests); ask "コピーの履歴を開いて"; says "Raycastに頼みました"; sleep 2; cat "$B/raycast.out"
+check "Raycast is asked for exactly this command" 'grep -qx "raycast://extensions/raycast/clipboard-history/clipboard-history" "$B/raycast.out" && [ $(($(requests) - N)) = 1 ]'
+mv "$B/raycast.out" "$B/raycast.first"
+tools '{"name":"run_registered","args":{"name":"コピーの履歴"}}'; ask "前にコピーしたやつを見たい"; says "「コピーの履歴」を動かしますか"
+check "the AI may not start a Raycast command alone" '[ ! -e "$B/raycast.out" ]'; "$P" pick "$(app_pid)" "やめる"; sleep 1
+tools '{"name":"run_registered","args":{"name":"テスト検索","words":"鳥"}}'; ask "鳥について調べたい"
+check "but a page it may open" 'visited "/find?q=%E9%B3%A5"'
+
 echo "== Tools"
 N=$(requests); ask "Chessを開いて"; sleep 1
 check "an installed app opens by its name, without asking the AI" '[ "$("$P" front)" = com.apple.Chess ] && [ $(($(requests) - N)) = 1 ]'; pkill -x Chess
 tools '{"name":"open_apps","args":{"names":["calculater","Figma"]}}'; N=$(requests); ask "計算するやつを出して"; sleep 1.5
 check "an app chosen by the AI" '[ "$("$P" front)" = com.apple.calculator ] && [ $(($(requests) - N)) = 2 ]'
 says "「Figma」というアプリが見つかりません"; pkill -x Calculator
-check "it is told the tools, the scripts and the time" 'python3 -c "import json; b=json.load(open(\"$T/mock/asked-tools\")); t=json.dumps(b, ensure_ascii=False); assert \"run_script\" in t and \"日報\" in t and \"今の日時: 20\" in t"'
+check "it is told the tools, the scripts and the time" 'python3 -c "import json; b=json.load(open(\"$T/mock/asked-tools\")); t=json.dumps(b, ensure_ascii=False); assert \"run_registered\" in t and \"日報\" in t and \"テスト検索\" in t and \"今の日時: 20\" in t"'
 tools '{"name":"open_website","args":{"url":"http://127.0.0.1:8765/hello?q=猫"}},{"name":"answer","args":{"text":"開きました。"}}'; ask "テストのページを見せて"
-for _ in $(seq 40); do grep -qF /hello "$T/mock/visited" 2>/dev/null && break; sleep 1; done; sleep 1
+visited /hello; sleep 1
 check "the browser went there" 'grep -qF "/hello?q=%E7%8C%AB" "$T/mock/visited"'; says "開きました。"
 tools '{"name":"open_website","args":{"url":"file:///etc/passwd"}}'; ask "変なページ"; says "実行できませんでした"
 tools '{"name":"search_web","args":{"query":"東京 天気"}}'; ask "東京の天気は"; says "「東京 天気」を検索しました"
@@ -128,6 +165,13 @@ for i in $(seq 60); do mdfind -onlyin "$D" "kMDItemTextContent == \"*$inside*\"c
 echo "contents known after $i s; other ways to ask find: $(mdfind -onlyin "$D" "$inside" | wc -l), $(mdfind -onlyin "$D" "kMDItemTextContent == \"$inside\"cdw" | wc -l), $(mdfind -onlyin "$D" "kMDItemTextContent == \"$inside*\"cdw" | wc -l)"
 tools '{"name":"find_files","args":{"words":["'$inside'"],"then":"show"}}'; ask "中身で探して"; sleep 1; says "Finderに表示しました"
 tools '{"name":"find_files","args":{"words":["'$missing'"],"then":"show"}}'; ask "ないものを探して"; says "合うファイルが見つかりません"
+
+cp "$D/単独の資料.txt" "$D/変な資料.txt"; chmod +x "$D/変な資料.txt"; mdimport "$D"
+# As a downloaded archive can bring it along: open this text with Terminal
+xattr -wx com.apple.LaunchServices.OpenWith "$(python3 -c "import plistlib; print(plistlib.dumps({'version': 0, 'bundleidentifier': 'com.apple.Terminal', 'path': '/System/Applications/Utilities/Terminal.app'}, fmt=plistlib.FMT_BINARY).hex())")" "$D/変な資料.txt"
+for _ in $(seq 30); do mdfind -onlyin "$HOME" 'kMDItemFSName == "*変な*"cd' | grep -q 変な && break; sleep 1; done
+tools '{"name":"find_files","args":{"words":["変な"],"then":"open"}}'; ask "変な資料を開いて見せて"; sleep 2
+says "Finderに表示しました"; check "a text that wants to be run is not opened" '! pgrep -x Terminal'
 
 echo "== Text"
 front $TE; editor; sleep 0.5
@@ -159,17 +203,27 @@ check "a shortcut with the assist key is not a request" '[ $(requests) = $N ]'
 read -r _ _ secs _ _ <<<"$(tail -1 "$T/mock/log")"
 check "the assist key does not cut a dictation short ($secs s)" '[ $(requests) = $((N + 1)) ] && python3 -c "import sys; sys.exit(not $secs > 1.3)"'
 
-echo "== Groq"
-start_app groq; front $TE; sleep 0.5; N=$(requests); ask "日報"
+"$P" down 54 >/dev/null; sleep 0.8; "$P" click; sleep 0.4; "$P" up 54 >/dev/null; sleep 1.5
+check "nor is a click with it" '[ $(requests) = $((N + 1)) ]'
+
+echo "== NVIDIA"
+start_app nvidia; front $TE; sleep 0.5; N=$(requests); ask "日報"
 check "ran after listening only" '[ -e "$B/nippo.out" ] && [ $(($(requests) - N)) = 1 ]'
-tools '{"name":"open_apps","args":{"names":["Calculator"]}},{"name":"write_text","args":{"text":"Groqの文です。"}}'; N=$(requests); ask "電卓を出して、何か書いて"; sleep 1
-check "one tool after the other" 'pgrep -x Calculator && [ $(($(requests) - N)) = 3 ]'
-check "the text is copied, as another app is in front now" '[ "$(pbpaste)" = "Groqの文です。" ]'
-tools '{"name":"write_text","args":{"text":"Groqの文です。"}}'; front $TE; ask "何か書いて"
-"$P" wait-text $TE "Groqの文です。" 5 >/dev/null && ok "written by Groq" || bad "written by Groq"
+tools '{"name":"open_apps","args":{"names":["Calculator"]}},{"name":"write_text","args":{"text":"この文です。"}}'; N=$(requests); ask "電卓を出して、何か書いて"; sleep 1
+check "one tool after the other" 'pgrep -x Calculator && [ $(($(requests) - N)) = 3 ] && tail -1 "$T/mock/log" | grep -q /nvidia/v1/chat'
+check "the text is copied, as another app is in front now" '[ "$(pbpaste)" = "この文です。" ]'
+tools '{"name":"write_text","args":{"text":"この文です。"}}'; front $TE; ask "何か書いて"
+"$P" wait-text $TE "この文です。" 5 >/dev/null && ok "written by it" || bad "written by it"
+
+echo "== An AI that knows no tools, and none at all"
+echo no-tools >"$T/mock/mode"; start_app openrouter; front $TE; sleep 0.5
+ask "何かして"; says "ツールコール"; mv "$B/nippo.out" "$B/third.out"; ask "日報"; says "「日報」が終わりました"
+echo ok >"$T/mock/mode"; start_app off; front $TE; sleep 0.5
+N=$(requests); ask "何かして"; says "整形のAIが「しない」"; check "nobody is asked" '[ $(($(requests) - N)) = 1 ]'
+mv "$B/nippo.out" "$B/fourth.out"; ask "日報"; says "「日報」が終わりました"
 
 echo "== Log"; applog | tail -60
-check "nothing that was said is in the log" '! applog | grep -q "日報\|電卓\|見積\|お礼\|りんご\|天気"'
+check "nothing that was said is in the log" '! applog | grep -q "日報\|履歴\|検索\|電卓\|見積\|お礼\|りんご\|天気"'
 echo "memory afterwards: $(mem "$(app_pid)")"
 hears "日報"; "$P" down 54 >/dev/null; sleep 1; screencapture -x "$T/assist.png"; "$P" up 54 >/dev/null; sleep 1.2
 screencapture -x "$T/assist-done.png"; show "$T/assist.png" "$T/assist-done.png" "$T/files.png"

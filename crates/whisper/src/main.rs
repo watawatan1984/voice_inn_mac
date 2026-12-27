@@ -3,9 +3,10 @@
 //! `transcribe --model FILE [--gpu 1] [--language ja] [--prompt HINT]`
 //!     loads the model at once, reads 16 kHz mono signed 16-bit PCM from
 //!     standard input until it ends, and prints the text.
-//! `download URL FILE`
+//! `download URL FILE SHA256`
 //!     fetches a model, printing `DONE_BYTES TOTAL_BYTES` lines as it goes. An
-//!     interrupted download continues where it stopped.
+//!     interrupted download continues where it stopped. A file with another
+//!     checksum is thrown away.
 
 mod download;
 
@@ -22,8 +23,8 @@ fn main() -> ExitCode {
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
     let result = match args.as_slice() {
         ["transcribe", rest @ ..] => transcribe(rest),
-        ["download", url, file] => download::run(url, file.as_ref()),
-        _ => Err("usage: voice-in-whisper transcribe --model FILE | download URL FILE".into()),
+        ["download", url, file, sum] => download::run(url, file.as_ref(), sum),
+        _ => Err("usage: transcribe --model FILE | download URL FILE SHA256".into()),
     };
     match result {
         Ok(()) => ExitCode::SUCCESS,

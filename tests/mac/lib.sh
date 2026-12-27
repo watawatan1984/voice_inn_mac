@@ -70,21 +70,43 @@ start_mock() {
 app_pid() { pgrep -x voice-in | head -1; }
 stop_app() { pkill -x voice-in; for _ in $(seq 20); do pgrep -x voice-in >/dev/null || break; sleep 0.1; done; }
 
-# start_app PROVIDER: through LaunchServices, so that macOS judges the app by its
-# own permissions and not by those of this shell
-start_app() {
-  stop_app
+# env_file: keys for everybody, all at the test server
+env_file() {
   mkdir -p "$T/config/voice-in"
   cat >"$T/config/voice-in/.env" <<X
-AI_PROVIDER='$1'
-GEMINI_API_KEY='test'
-GROQ_API_KEY='test'
-GOOGLE_GEMINI_BASE_URL='http://127.0.0.1:8765'
+GROQ_API_KEY='test-groq'
+GEMINI_API_KEY='test-gemini'
+OPENROUTER_API_KEY='test-openrouter'
+NVIDIA_API_KEY='test-nvidia'
 GROQ_BASE_URL='http://127.0.0.1:8765'
+GOOGLE_GEMINI_BASE_URL='http://127.0.0.1:8765'
+OPENROUTER_BASE_URL='http://127.0.0.1:8765/api/v1'
+NVIDIA_BASE_URL='http://127.0.0.1:8765/nvidia/v1'
 X
+}
+# set_json 'PYTHON': changes the settings file, which is called s there
+set_json() {
+  python3 - "$T/config/voice-in/settings.json" "$1" <<'X'
+import json, os, sys
+p = sys.argv[1]
+s = json.load(open(p)) if os.path.exists(p) and os.path.getsize(p) else {}
+exec(sys.argv[2])
+json.dump(s, open(p, "w"), ensure_ascii=False)
+X
+}
+# launch: through LaunchServices, so that macOS judges the app by its own
+# permissions and not by those of this shell
+launch() {
   open -n --env XDG_CONFIG_HOME="$T/config" --env XDG_STATE_HOME="$T/state" --env XDG_DATA_HOME="$T/data" "$APP"
   for _ in $(seq 50); do [ -n "$(app_pid)" ] && break; sleep 0.1; done
   sleep 2
+}
+# start_app POLISH [SPEECH]: who polishes (gemini openrouter nvidia off), and who
+# recognizes speech (groq local)
+start_app() {
+  stop_app; env_file
+  set_json "s['speech'] = {'provider': '${2:-groq}'}; s.setdefault('polish', {})['provider'] = '$1'"
+  launch
 }
 applog() { cat "$T/state/voice-in/app.log"; }
 
@@ -92,6 +114,8 @@ applog() { cat "$T/state/voice-in/app.log"; }
 front() { open -b "$1"; sleep 0.5; }
 # A new, empty text; writing over the open one makes TextEdit ask what to do
 editor() { NOTE=$(mktemp "$T/note.XXXXXX") && mv "$NOTE" "$NOTE.txt"; open -e "$NOTE.txt"; sleep 2; }
+# spoken: the last request with a recording
+spoken() { grep -E 'transcriptions|generateContent' "$T/mock/log" | awk '$3 > 0' | tail -1; }
 requests() { wc -l <"$T/mock/log" | tr -d ' '; }
 
 # speak SECONDS_HELD: holds the key (left Option, or $KEY) while the voice plays; sets DOWN and UP

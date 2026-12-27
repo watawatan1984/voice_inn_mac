@@ -27,11 +27,12 @@ impl Window {
     }
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct Prompts {
+    /// A hint for the recognition.
     pub whisper: String,
+    /// How to polish the text.
     pub refine: String,
-    pub gemini: String,
     pub category: Option<String>,
 }
 
@@ -61,8 +62,7 @@ pub fn category_for(settings: &Value, w: &Window) -> &'static str {
 pub fn prompts_for(cfg: &Config, w: Option<&Window>) -> Prompts {
     let mut p = Prompts {
         whisper: cfg.prompt("groq_whisper_prompt"),
-        refine: cfg.prompt("groq_refine_system_prompt"),
-        gemini: cfg.prompt("gemini_transcribe_prompt"),
+        refine: cfg.inherited_prompt().unwrap_or_else(|| cfg.prompt("groq_refine_system_prompt")),
         category: None,
     };
     let Some(w) = w.filter(|_| cfg.context_aware()) else { return p };
@@ -73,13 +73,11 @@ pub fn prompts_for(cfg: &Config, w: Option<&Window>) -> Prompts {
     let category = category_for(cfg.settings(), w);
     if let Some(template) = cfg.settings()["category_prompts"][category].as_str() {
         if !template.trim().is_empty() {
+            // A title can come from a web page, and this is part of an instruction.
+            let title: String = title.chars().filter(|c| !c.is_control()).take(120).collect();
             p.refine = template.replace("{window_title}", &title);
         }
     }
-    p.gemini = format!(
-        "【現在の状況】\nユーザーは現在、アプリケーション「{title}」（カテゴリ: {category}）にテキストを入力しようとしています。\nこのアプリの用途に合わせた最適なテキスト変換を行ってください。\n\n{}",
-        p.gemini
-    );
     p.category = Some(category.to_string());
     p
 }
@@ -166,11 +164,14 @@ mod tests {
         let win = w("Terminal", "zsh");
         let p = prompts_for(&c, Some(&win));
         assert_eq!(p.refine, "zsh - Terminal と {x: 1}");
-        assert!(p.gemini.starts_with("【現在の状況】") && p.gemini.contains("（カテゴリ: DEV）"));
+        assert_eq!(p.category.as_deref(), Some("DEV"));
+        let long = w("Terminal", &format!("a\n{}", "b".repeat(500)));
+        let p = prompts_for(&c, Some(&long));
+        assert!(p.refine.starts_with("ab") && p.refine.chars().count() < 140);
         assert_eq!(prompts_for(&c, None).category, None);
         c.update(json!({"context_aware_enabled": false})).unwrap();
         let p = prompts_for(&c, Some(&win));
-        assert_eq!((p.category, p.gemini), (None, c.prompt("gemini_transcribe_prompt")));
+        assert_eq!((p.category, p.refine), (None, c.prompt("groq_refine_system_prompt")));
     }
 
     #[test]

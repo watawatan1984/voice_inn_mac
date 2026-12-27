@@ -2,9 +2,8 @@
 //! nothing here holds up the screen.
 //!
 //! [`request`] decides who answers (a registered phrase, an app's name, or the
-//! AI) and [`perform`] is the one place where the tools in
-//! `voice_in_core::tools` do something. Another way of carrying them out, such
-//! as Raycast, belongs there.
+//! AI). `perform` is the one place where the tools in `voice_in_core::tools` do
+//! something, and [`carry_out`] the one for what the user registered.
 
 use crate::app;
 use crate::log::{info, warning};
@@ -12,17 +11,16 @@ use crate::target;
 use objc2::rc::autoreleasepool;
 use objc2_foundation::{NSFileManager, NSString};
 use std::path::{Path, PathBuf};
-use std::process::Command;
 use std::sync::mpsc::sync_channel;
 use std::sync::Mutex;
 use std::time::{Duration, SystemTime};
-use voice_in_core::assist::{scripts, write, written, Action, Assist, Mode, Plan};
-use voice_in_core::config::Provider;
+use voice_in_core::assist::{names, on_one_line, write, written, Action, Assist, Mode, Plan};
 use voice_in_core::i18n::t;
+use voice_in_core::links::{self, Target};
 use voice_in_core::lock;
 use voice_in_core::providers::http::Http;
 use voice_in_core::providers::Job;
-use voice_in_core::script::{self, output_of, Ended, Refused};
+use voice_in_core::script::{self, output_of, succeeds, Ended, Refused};
 use voice_in_core::session::{Transcript, Use};
 use voice_in_core::tools::{
     check, declarations, instructions, is_document, is_users_file, pick_app, Call, FileSearch,
@@ -61,7 +59,8 @@ pub fn request(
     let h = Helper { assist, job, http, target };
     let short: String = heard.trim().chars().take(40).collect();
     match assist.plan(heard) {
-        Plan::Run(mode) => carry_out(mode, &job.lang).map(said),
+        Plan::Run(mode, words) if mode.confirm => Ok(said(h.confirm(mode, words))),
+        Plan::Run(mode, words) => carry_out(mode, words.as_deref(), &job.lang).map(said),
         Plan::Write { instruction, text } => write(job, http, instruction, &text),
         Plan::Twice => Err(h.say("assist_twice", &[("heard", &short)])),
         Plan::Nothing => Err(h.say("assist_nothing", &[])),
@@ -71,12 +70,12 @@ pub fn request(
                 info!("an app by its name");
                 return h.open_app(&path).map(|n| said(h.say("assist_opened", &[("names", &n)])));
             }
-            if assist.free && job.provider != Provider::Local {
+            if assist.free && job.ai.is_some() {
                 return h.ask(heard);
             }
             Err(match near {
                 Some(m) => h.say("assist_near", &[("heard", &short), ("name", m.name())]),
-                None if job.provider == Provider::Local => h.say("assist_local", &[]),
+                None if assist.free && job.ai.is_none() => h.say("assist_local", &[]),
                 None => h.say("assist_unknown", &[("heard", &short)]),
             })
         }
@@ -92,9 +91,17 @@ impl Helper<'_> {
         t(&self.job.lang, key, args)
     }
 
+    /// Offers to do it, and returns what to tell meanwhile.
+    fn confirm(&self, mode: &Mode, words: Option<String>) -> String {
+        let text = confirm_text(&self.job.lang, mode, words.as_deref());
+        let mode = mode.clone();
+        app::later(0, move |a| a.offer_run(mode, words));
+        text
+    }
+
     /// Has the AI choose the tools and uses them.
     fn ask(&self, heard: &str) -> Result<Transcript, String> {
-        let names = scripts(self.assist);
+        let names = names(self.assist, heard);
         let mut text = heard.trim().to_string();
         let mut told: Vec<String> = Vec::new();
         let mut failed: Vec<String> = Vec::new();
@@ -224,16 +231,17 @@ impl Helper<'_> {
                     .ok_or_else(|| self.say("assist_odd", &[]))?;
                 self.say("assist_volume", &[])
             }
-            Call::RunScript(name) => {
-                info!("tool: script, to be confirmed");
-                let is_it = |m: &&Mode| matches!(m.action, Action::Script(_)) && m.name() == name;
+            Call::RunRegistered { name, words } => {
+                info!("tool: something registered");
+                let is_it = |m: &&Mode| !matches!(m.action, Action::Ai(_)) && m.name() == name;
                 let mut hits = self.assist.modes.iter().filter(is_it);
                 let (Some(mode), None) = (hits.next(), hits.next()) else {
                     return Err(self.say("assist_odd", &[]));
                 };
-                let mode = mode.clone();
-                app::later(0, move |a| a.offer_script(mode));
-                self.say("assist_confirm", &[("name", &name)])
+                if mode.is_harmless() {
+                    return carry_out(mode, words.as_deref(), &self.job.lang).map(Done::Said);
+                }
+                self.confirm(mode, words)
             }
             Call::Answer(text) => text,
             Call::Cannot(reason) => {
@@ -286,14 +294,10 @@ impl Helper<'_> {
 }
 
 /// Hands something to the system's `open`. Each argument is a path starting
-/// with a slash, a checked address, or `-R`.
+/// with a slash, a checked address, `-a` or `-R`.
 fn open(what: &[&str]) -> Result<(), String> {
-    let out = Command::new("/usr/bin/open").args(what).output().map_err(|e| e.to_string())?;
-    if out.status.success() {
-        return Ok(());
-    }
-    let text = String::from_utf8_lossy(&out.stderr);
-    Err(text.lines().next().unwrap_or("").trim().to_string())
+    // It waits for the app to answer, and an app that hangs never does.
+    succeeds("/usr/bin/open", what, Duration::from_secs(15))
 }
 
 fn home() -> PathBuf {
@@ -386,7 +390,7 @@ fn find(search: &FileSearch) -> Vec<PathBuf> {
 pub fn show_file(path: &Path, open_it: bool, lang: &str) -> Result<String, String> {
     let name = shown_name(path);
     let real = path.canonicalize().unwrap_or_default();
-    let (result, key) = if open_it && is_document(&real) {
+    let (result, key) = if open_it && is_document(&real) && !names_its_opener(&real) {
         (open(&[&real.to_string_lossy()]), "assist_opened")
     } else {
         (open(&["-R", &path.to_string_lossy()]), "assist_shown")
@@ -397,7 +401,34 @@ pub fn show_file(path: &Path, open_it: bool, lang: &str) -> Result<String, Strin
     }
 }
 
+/// Whether the file could start as a program under a harmless name: it may be
+/// run, and it carries a note saying which app is to open it, such as Terminal.
+fn names_its_opener(path: &Path) -> bool {
+    use std::os::unix::{ffi::OsStrExt, fs::PermissionsExt};
+    let runs = path.metadata().is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0);
+    let Ok(file) = std::ffi::CString::new(path.as_os_str().as_bytes()) else { return true };
+    let note = c"com.apple.LaunchServices.OpenWith";
+    // SAFETY: both strings end in a null byte, and only the size is asked for.
+    let size =
+        unsafe { libc::getxattr(file.as_ptr(), note.as_ptr(), std::ptr::null_mut(), 0, 0, 0) };
+    runs && size >= 0
+}
+
 // ---- What the user registered ---------------------------------------------
+
+/// The question before something registered is done.
+pub fn confirm_text(lang: &str, mode: &Mode, words: Option<&str>) -> String {
+    let takes =
+        |m: &Mode| matches!(&m.action, Action::Link { link: Some(l), .. } if l.takes_words());
+    let name = ("name", mode.name());
+    match words.filter(|_| takes(mode)) {
+        Some(w) => {
+            let w: String = on_one_line(w).chars().take(60).collect();
+            t(lang, "assist_confirm_words", &[name, ("words", &w)])
+        }
+        None => t(lang, "assist_confirm", &[name]),
+    }
+}
 
 struct Running {
     name: String,
@@ -420,8 +451,9 @@ pub fn stop(group: i32) {
     }
 }
 
-/// Opens the app or runs the script, and says what was done or why not.
-pub fn carry_out(mode: &Mode, lang: &str) -> Result<String, String> {
+/// Opens the app or the link or runs the script, and says what was done or why
+/// not. Only a link takes `words`.
+pub fn carry_out(mode: &Mode, words: Option<&str>, lang: &str) -> Result<String, String> {
     let name = mode.name();
     let say = |key: &str| t(lang, key, &[("name", name)]);
     let failed = |e: &str| t(lang, "assist_failed", &[("name", name), ("error", e)]);
@@ -435,11 +467,25 @@ pub fn carry_out(mode: &Mode, lang: &str) -> Result<String, String> {
             info!("opened a registered app");
             Ok(say("assist_ran_app"))
         }
-        Action::Script(path) => {
+        Action::Link { link: None, .. } => Err(say("assist_warn_link")),
+        Action::Link { link: Some(link), open_with } => {
+            let target = link.fill(words, &home()).map_err(|e| match e {
+                links::Refused::NeedsWords => say("assist_needs_words"),
+                links::Refused::BadWords => say("assist_bad_words"),
+                links::Refused::Placeholder | links::Refused::NotALink => say("assist_warn_link"),
+            })?;
+            open_link(&target, open_with.as_deref(), lang, name)
+        }
+        Action::Script { path, folder } => {
             if lock(&RUNNING).iter().any(|r| r.path == *path) {
                 return Err(say("assist_still_running"));
             }
-            let script = script::start(path).map_err(|e| match e {
+            let folder = folder.as_deref().map(|f| match f.strip_prefix("~/") {
+                Some(rest) => home().join(rest),
+                None if f == "~" => home(),
+                None => f.into(),
+            });
+            let script = script::start(path, folder.as_deref()).map_err(|e| match e {
                 Refused::Missing => say("assist_missing"),
                 Refused::NotExecutable => say("assist_not_executable"),
                 Refused::Other(e) => failed(&e.to_string()),
@@ -460,6 +506,46 @@ pub fn carry_out(mode: &Mode, lang: &str) -> Result<String, String> {
         // Written by the AI, not carried out here.
         Action::Ai(_) => Err(say("assist_odd")),
     }
+}
+
+fn open_link(
+    target: &Target,
+    open_with: Option<&str>,
+    lang: &str,
+    name: &str,
+) -> Result<String, String> {
+    let say = |key: &str| t(lang, key, &[("name", name)]);
+    let failed = |e: String| t(lang, "assist_failed", &[("name", name), ("error", &e)]);
+    info!("opening a registered link");
+    let what = match target {
+        Target::Raycast(url) => {
+            // Fails when no app knows the address.
+            open(&[url]).map_err(|_| say("assist_no_raycast"))?;
+            return Ok(say("assist_ran_raycast"));
+        }
+        Target::Web(url) | Target::App(url) => url.clone(),
+        Target::File(path) if path.exists() => path.to_string_lossy().into_owned(),
+        Target::File(_) => return Err(say("assist_missing")),
+    };
+    let app = open_with.map(|a| (a, app_called(a, false)));
+    if let Some((_, Some(app))) = &app {
+        open(&["-a", &app.to_string_lossy(), &what]).map_err(failed)?;
+        return Ok(say("assist_ran_link"));
+    }
+    let done = match target {
+        // An app is registered in order to start it.
+        Target::File(path) if !path.extension().is_some_and(|e| e == "app") => {
+            show_file(path, true, lang)?
+        }
+        _ => {
+            open(&[&what]).map_err(failed)?;
+            say("assist_ran_link")
+        }
+    };
+    Ok(match app {
+        Some((app, _)) => format!("{done}\n{}", t(lang, "assist_no_open_with", &[("app", app)])),
+        None => done,
+    })
 }
 
 /// Follows a script to its end. The result comes back from here when it is a
