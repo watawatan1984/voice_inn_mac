@@ -31,7 +31,7 @@
 
 ## 入れ方
 
-macOS 12 以降の Mac で、ターミナルに貼り付けてください。Rust がまだなら、先に [rustup.rs](https://rustup.rs) の手順で入れます。
+macOS 12 以降向けです（動作を確かめたのは 15、26、27）。ターミナルに貼り付けてください。Rust がまだなら、先に [rustup.rs](https://rustup.rs) の手順で入れます。
 
 ```bash
 xcode-select --install          # 入っていれば不要
