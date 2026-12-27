@@ -154,7 +154,8 @@ echo "== Groq"
 start_app groq; front $TE; sleep 0.5; N=$(requests); ask "日報"
 check "ran after listening only" '[ -e "$B/nippo.out" ] && [ $(($(requests) - N)) = 1 ]'
 tools '{"name":"open_apps","args":{"names":["Calculator"]}},{"name":"write_text","args":{"text":"Groqの文です。"}}'; N=$(requests); ask "電卓を出して、何か書いて"; sleep 1
-says "Groqの文です。"; check "one tool after the other" 'pgrep -x Calculator && [ $(($(requests) - N)) = 3 ]'
+check "one tool after the other" 'pgrep -x Calculator && [ $(($(requests) - N)) = 3 ]'
+check "the text is copied, as another app is in front now" '[ "$(pbpaste)" = "Groqの文です。" ]'
 tools '{"name":"write_text","args":{"text":"Groqの文です。"}}'; front $TE; ask "何か書いて"
 "$P" wait-text $TE "Groqの文です。" 5 >/dev/null && ok "written by Groq" || bad "written by Groq"
 

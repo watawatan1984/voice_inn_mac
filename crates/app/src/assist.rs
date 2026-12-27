@@ -120,8 +120,10 @@ impl Helper<'_> {
                 };
                 match self.perform(call) {
                     Ok(Done::Said(s)) => told.push(s),
-                    Ok(Done::Text(t)) if typed.is_none() => typed = Some(t),
-                    Ok(Done::Text(_)) => {}
+                    Ok(Done::Text(t)) => match &mut typed {
+                        Some(first) => first.text = format!("{}\n\n{}", first.text, t.text),
+                        None => typed = Some(t),
+                    },
                     Err(e) => failed.push(e),
                 }
             }
@@ -137,6 +139,12 @@ impl Helper<'_> {
         let all = told.join("\n");
         match typed {
             Some(t) if all.is_empty() => Ok(t),
+            // Something else may be in front now. Whether the text belongs
+            // there or where the user was is for the user to say.
+            Some(t) if worked => {
+                let note = format!("{all}\n{}", self.say("assist_copied", &[]));
+                Ok(Transcript { note: Some(note), used_for: Use::Copied, ..t })
+            }
             Some(t) => Ok(Transcript { note: Some(all), ..t }),
             None if worked => Ok(said(all)),
             None => Err(all),
@@ -149,19 +157,21 @@ impl Helper<'_> {
         Ok(Done::Said(match call {
             Call::OpenApps(names) => {
                 info!("tool: apps");
-                let mut done = Vec::new();
+                let (mut done, mut lines) = (Vec::new(), Vec::new());
                 for name in &names {
-                    let Some(path) = app_called(name, false) else {
-                        // What did open is told all the same.
-                        let missing = self.say("assist_no_app", &[("name", name)]);
-                        if done.is_empty() {
-                            return Err(missing);
-                        }
-                        return Ok(Done::Said(format!("{}\n{missing}", opened(&done.join("、")))));
-                    };
-                    done.push(self.open_app(&path)?);
+                    let result = app_called(name, false)
+                        .ok_or_else(|| self.say("assist_no_app", &[("name", name)]))
+                        .and_then(|path| self.open_app(&path));
+                    match result {
+                        Ok(name) => done.push(name),
+                        Err(e) => lines.push(e),
+                    }
                 }
-                opened(&done.join("、"))
+                if done.is_empty() {
+                    return Err(lines.join("\n"));
+                }
+                lines.insert(0, opened(&done.join("、")));
+                lines.join("\n")
             }
             Call::OpenWebsite { url, host } => {
                 info!("tool: website");

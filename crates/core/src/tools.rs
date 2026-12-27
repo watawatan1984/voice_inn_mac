@@ -460,17 +460,18 @@ pub fn pick_app(name: &str, apps: &[Vec<String>], exact: bool) -> Option<usize> 
 /// open too, but by running, so anything not known to be harmless is refused.
 /// Give it the real path, after following links.
 pub fn is_document(path: &Path) -> bool {
-    const SHOWN: [&str; 61] = [
+    const SHOWN: [&str; 60] = [
         "pdf", "txt", "md", "markdown", "rtf", "rtfd", "csv", "tsv", "json", "xml", "yaml", "yml",
         "log", "doc", "docx", "xls", "xlsx", "ppt", "pptx", "odt", "ods", "odp", "pages",
         "numbers", "key", "epub", "jpg", "jpeg", "png", "gif", "heic", "heif", "webp", "tif",
         "tiff", "bmp", "psd", "ai", "sketch", "raw", "dng", "mp3", "m4a", "wav", "aif", "aiff",
-        "flac", "aac", "mp4", "m4v", "mov", "avi", "mkv", "webm", "ics", "vcf", "zip", "srt",
-        "vtt", "tex", "ipynb",
+        "flac", "aac", "mp4", "m4v", "mov", "avi", "mkv", "webm", "ics", "vcf", "srt", "vtt",
+        "tex", "ipynb",
     ];
     match path.extension().and_then(|e| e.to_str()) {
         Some(e) => SHOWN.contains(&e.to_lowercase().as_str()),
-        None => path.is_dir(),
+        // A folder with this inside can be a program without its ending.
+        None => path.is_dir() && !path.join("Contents").exists(),
     }
 }
 

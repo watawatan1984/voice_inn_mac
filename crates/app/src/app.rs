@@ -307,13 +307,7 @@ impl App {
 
     // ---- Choices ----------------------------------------------------------
 
-    pub fn offer_files(
-        &self,
-        files: Vec<PathBuf>,
-        found: usize,
-        open: bool,
-        more: Option<String>,
-    ) {
+    pub fn offer_files(&self, files: Vec<PathBuf>, found: usize, open: bool, more: Option<String>) {
         let mut names: Vec<String> = files.iter().map(|f| file_label(f)).collect();
         if more.is_some() {
             names.push(self.t("assist_in_finder"));
@@ -688,7 +682,9 @@ impl Host for Bridge<'_> {
             let risky = t.used_for == Use::Written
                 && text.contains('\n')
                 && target.as_ref().is_some_and(target::is_terminal);
-            if auto_paste && risky {
+            if t.used_for == Use::Copied {
+                // Its note says so.
+            } else if auto_paste && risky {
                 a.tell(&a.t("assist_terminal"), 5000);
             } else if auto_paste {
                 later(delay, move |a| a.paste(target));
@@ -776,7 +772,13 @@ impl Bridge<'_> {
         self.work(id, job, recording, move |job, http, heard| {
             let text = context::apply_dictionary(&heard.text, &dictionary);
             let t = assist::request(&assist, job, http, &text, target)?;
-            Ok(Transcript { note: t.note.or(heard.note), ..t })
+            Ok(match (t.used_for, heard.note) {
+                // Shown as it is, so the note has to be part of it.
+                (Use::Told, Some(n)) if !t.text.contains(&n) => {
+                    Transcript { text: format!("{}\n{n}", t.text), ..t }
+                }
+                (_, n) => Transcript { note: t.note.or(n), ..t },
+            })
         });
     }
 }

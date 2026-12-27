@@ -24,6 +24,9 @@ pub enum Use {
     Dictated,
     /// Written by the AI on request.
     Written,
+    /// Written by the AI, but left on the clipboard because the request also
+    /// brought another app to the front.
+    Copied,
     /// Not for typing: it says what was done.
     Told,
 }

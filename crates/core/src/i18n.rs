@@ -264,6 +264,7 @@ static JA: &[(&str, &str)] = &[
     ("assist_confirm", "「{name}」を動かしますか？メニューから選んでください。"),
     ("assist_run", "「{name}」を動かす"),
     ("assist_not_run", "やめる"),
+    ("assist_copied", "文章はコピーしました。⌘V で貼り付けできます。"),
 ];
 
 #[rustfmt::skip]
@@ -502,6 +503,7 @@ static EN: &[(&str, &str)] = &[
     ("assist_confirm", "Run \"{name}\"? Choose from the menu."),
     ("assist_run", "Run \"{name}\""),
     ("assist_not_run", "Don't run"),
+    ("assist_copied", "The text is copied. Press ⌘V to paste it."),
 ];
 
 #[rustfmt::skip]
@@ -620,6 +622,7 @@ static FR: &[(&str, &str)] = &[
     ("assist_confirm", "Lancer « {name} » ? Choisissez dans le menu."),
     ("assist_run", "Lancer « {name} »"),
     ("assist_not_run", "Ne pas lancer"),
+    ("assist_copied", "Le texte est copié. Appuyez sur ⌘V pour le coller."),
 ];
 
 #[rustfmt::skip]
@@ -738,6 +741,7 @@ static ES: &[(&str, &str)] = &[
     ("assist_confirm", "¿Ejecutar «{name}»? Elige en el menú."),
     ("assist_run", "Ejecutar «{name}»"),
     ("assist_not_run", "No ejecutar"),
+    ("assist_copied", "El texto está copiado. Pulsa ⌘V para pegarlo."),
 ];
 
 #[rustfmt::skip]
@@ -856,6 +860,7 @@ static KO: &[(&str, &str)] = &[
     ("assist_confirm", "\"{name}\"을(를) 실행할까요? 메뉴에서 선택하세요."),
     ("assist_run", "\"{name}\" 실행"),
     ("assist_not_run", "실행하지 않음"),
+    ("assist_copied", "글은 복사했습니다. ⌘V로 붙여넣을 수 있습니다."),
 ];
 
 #[cfg(test)]
