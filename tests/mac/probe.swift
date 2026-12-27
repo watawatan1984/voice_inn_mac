@@ -39,13 +39,15 @@ func text(of bundle: String) -> String {
 
 // Prints when the key changed. An event sent just before a program ends can get
 // lost on its way to the system, so this stays until the system knows about it.
+// A key that went down counts from the first try: the app may have seen that one.
 func press(_ code: CGKeyCode, _ down: Bool) {
+    let first = ms()
     for _ in 1...5 {
         let sent = ms()
         key(code, down)
         while ms() < sent + 1000 {
             let general = CGEventFlags(rawValue: masks[code]! & 0xffff0000)
-            if CGEventSource.flagsState(.combinedSessionState).contains(general) == down { print(sent); return }
+            if CGEventSource.flagsState(.combinedSessionState).contains(general) == down { print(down ? first : sent); return }
             usleep(1000)
         }
         FileHandle.standardError.write("the system did not take the key; sending it again\n".data(using: .utf8)!)
