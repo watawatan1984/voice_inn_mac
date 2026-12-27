@@ -52,3 +52,4 @@ jobs:
         continue-on-error: true
       - run: ls -l "dist/Voice In.app/Contents/MacOS"; du -sh "dist/Voice In.app"; codesign -dv "dist/Voice In.app"
       - run: tests/mac/e2e.sh
+        timeout-minutes: 6

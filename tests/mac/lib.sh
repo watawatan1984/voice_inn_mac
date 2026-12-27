@@ -1,6 +1,7 @@
 # Shared by the Mac tests. They change permissions and audio devices, so they
 # are only for a throwaway machine such as a GitHub runner.
 set -uo pipefail
+exec 2>&1
 [ "${CI:-}" = true ] || { echo "only for CI machines" >&2; exit 1; }
 cd "$(dirname "${BASH_SOURCE[0]}")/../.."
 ROOT="$PWD"
@@ -63,10 +64,9 @@ X
 }
 applog() { cat "$T/state/voice-in/app.log"; }
 
-editor() {
-  osascript -e 'tell application "TextEdit" to activate' -e 'tell application "TextEdit" to make new document' >/dev/null
-  sleep 1.5
-}
+# No AppleScript here: it would wait for a permission nobody can click on
+front() { open -b "$1"; sleep 0.5; }
+editor() { : >"$T/note.txt"; open -e "$T/note.txt"; sleep 2; }
 requests() { wc -l <"$T/mock/log" | tr -d ' '; }
 
 # speak SECONDS_HELD: holds left Option while the voice plays; sets UP to the
