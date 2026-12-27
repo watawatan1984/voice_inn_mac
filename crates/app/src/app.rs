@@ -195,9 +195,8 @@ impl App {
     }
 
     fn key_down(&self) {
-        self.press();
-        if self.status.get() != Status::Recording {
-            return;
+        if !self.press() {
+            return info!("still busy with the last recording; the key is ignored");
         }
         let missed = Cell::new(0);
         let t = Ticker::new(0.25, move || {
@@ -214,8 +213,9 @@ impl App {
     }
 
     /// Starts recording. The hotkey calls this; so could anything else later.
-    pub fn press(&self) {
-        self.session.borrow_mut().press(&mut Bridge(self));
+    /// `false` when the last recording is not finished yet.
+    pub fn press(&self) -> bool {
+        self.session.borrow_mut().press(&mut Bridge(self))
     }
 
     pub fn release(&self) {

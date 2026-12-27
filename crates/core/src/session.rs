@@ -90,13 +90,15 @@ impl Session {
         host.show(status);
     }
 
-    pub fn press(&mut self, host: &mut dyn Host) {
+    /// `false` while the previous recording is still being dealt with.
+    pub fn press(&mut self, host: &mut dyn Host) -> bool {
         if matches!(self.status, Status::Recording | Status::Processing) {
-            return;
+            return false;
         }
         host.start_recording();
         self.enter(host, Status::Recording);
         host.schedule(host.max_record_ms(), Timer::MaxLength, self.generation);
+        true
     }
 
     pub fn release(&mut self, host: &mut dyn Host) {
@@ -250,11 +252,11 @@ mod tests {
     #[test]
     fn hold_speak_release_paste() {
         let (mut s, mut h) = (Session::new(), Fake::default());
-        s.press(&mut h);
-        s.press(&mut h); // key repeat
+        assert!(s.press(&mut h));
+        assert!(!s.press(&mut h)); // key repeat
         release(&mut s, &mut h);
         assert_eq!(h.log(), "start,Recording,stop,Processing,transcribe");
-        s.press(&mut h); // busy
+        assert!(!s.press(&mut h)); // busy
         release(&mut s, &mut h);
         assert_eq!(h.log(), "");
         let job = h.job;
@@ -322,7 +324,7 @@ mod tests {
         let (mut s, mut h) = (Session::new(), Fake::default());
         s.press(&mut h);
         s.release(&mut h);
-        s.press(&mut h); // still waiting for the first one
+        assert!(!s.press(&mut h)); // still waiting for the first one
         let (t, g) = *h.timers.last().unwrap();
         assert_eq!(t, Timer::Stuck);
         s.timer(&mut h, t, g);

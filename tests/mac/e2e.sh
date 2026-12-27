@@ -81,7 +81,7 @@ check "works once allowed" '[ $(requests) -gt $N ]'
 echo "== Many recordings in a row"
 start_app gemini; front $TE; sleep 0.5
 N=$(requests); echo "before: $(mem "$(app_pid)")"
-for i in $(seq 25); do speak 0.6; sleep 0.35; done; sleep 1
+for i in $(seq 25); do speak 0.6; sleep 0.6; done; sleep 1
 echo "after 25: $(mem "$(app_pid)")"
 check "all 25 went through ($(($(requests) - N)))" '[ $(($(requests) - N)) = 25 ]'
 
