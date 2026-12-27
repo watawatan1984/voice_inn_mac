@@ -90,7 +90,8 @@ applog() { cat "$T/state/voice-in/app.log"; }
 
 # No AppleScript here: it would wait for a permission nobody can click on
 front() { open -b "$1"; sleep 0.5; }
-editor() { : >"$T/note.txt"; open -e "$T/note.txt"; sleep 2; }
+# A new, empty text; writing over the open one makes TextEdit ask what to do
+editor() { NOTE=$(mktemp "$T/note.XXXXXX") && mv "$NOTE" "$NOTE.txt"; open -e "$NOTE.txt"; sleep 2; }
 requests() { wc -l <"$T/mock/log" | tr -d ' '; }
 
 # speak SECONDS_HELD: holds the key (left Option, or $KEY) while the voice plays; sets DOWN and UP

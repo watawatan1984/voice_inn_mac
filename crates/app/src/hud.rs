@@ -17,6 +17,7 @@ const PAD: f64 = 12.0;
 pub struct Hud {
     panel: RefCell<Option<Retained<NSPanel>>>,
     turn: std::cell::Cell<u64>,
+    text: RefCell<String>,
 }
 
 impl Hud {
@@ -63,8 +64,16 @@ impl Hud {
         if let Some(old) = self.panel.replace(Some(panel)) {
             old.close();
         }
+        *self.text.borrow_mut() = text.to_string();
         self.turn.set(self.turn.get() + 1);
         self.turn.get()
+    }
+
+    /// Removes the message if it says just this, as a menu with that heading opens.
+    pub fn hide_text(&self, text: &str) {
+        if *self.text.borrow() == text {
+            self.hide(self.turn.get());
+        }
     }
 
     /// Removes the message unless a newer one has taken its place.

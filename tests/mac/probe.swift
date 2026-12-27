@@ -12,7 +12,9 @@ let masks: [CGKeyCode: UInt64] = [58: 0x80020, 61: 0x80040, 59: 0x40001, 62: 0x4
 func key(_ code: CGKeyCode, _ down: Bool) {
     let e = CGEvent(keyboardEventSource: CGEventSource(stateID: .hidSystemState), virtualKey: code, keyDown: down)!
     e.type = .flagsChanged
-    e.flags = CGEventFlags(rawValue: down ? masks[code]! : 0)
+    // The other key may be held as well, and a real keyboard says so
+    let held = CGEventSource.flagsState(.combinedSessionState).rawValue
+    e.flags = CGEventFlags(rawValue: down ? held | masks[code]! : held & ~masks[code]!)
     e.post(tap: .cghidEventTap)
 }
 

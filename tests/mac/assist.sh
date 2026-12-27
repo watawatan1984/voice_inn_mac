@@ -37,7 +37,10 @@ tools() { printf '[%s]' "$1" >"$T/mock/tools"; }
 # ask WORDS: makes the request with the right Command key
 ask() { hears "$1"; KEY=54 speak 1.2; sleep 1.8; }
 last() { python3 -c "import json; i=json.load(open('$H'))['items'][0]; print(i['error'] or i['text'])"; }
-says() { if last | grep -qF "$1"; then ok "it says: $1"; else bad "it says: $1, but: $(last)"; fi; }
+says() {
+  for _ in 1 2 3 4 5 6; do last | grep -qF "$1" && { ok "it says: $1"; return; }; sleep 1; done
+  bad "it says: $1, but: $(last)"
+}
 
 echo "== Off, as delivered"
 : >"$H"; echo '{}' >"$S"
@@ -95,7 +98,8 @@ tools '{"name":"open_apps","args":{"names":["calculater","Figma"]}}'; N=$(reques
 check "an app chosen by the AI" '[ "$("$P" front)" = com.apple.calculator ] && [ $(($(requests) - N)) = 2 ]'
 says "「Figma」というアプリが見つかりません"; pkill -x Calculator
 check "it is told the tools, the scripts and the time" 'python3 -c "import json; b=json.load(open(\"$T/mock/asked-tools\")); t=json.dumps(b, ensure_ascii=False); assert \"run_script\" in t and \"日報\" in t and \"今の日時: 20\" in t"'
-tools '{"name":"open_website","args":{"url":"http://127.0.0.1:8765/hello?q=猫"}},{"name":"answer","args":{"text":"開きました。"}}'; ask "テストのページを見せて"; sleep 6
+tools '{"name":"open_website","args":{"url":"http://127.0.0.1:8765/hello?q=猫"}},{"name":"answer","args":{"text":"開きました。"}}'; ask "テストのページを見せて"
+for _ in $(seq 40); do grep -qF /hello "$T/mock/visited" 2>/dev/null && break; sleep 1; done; sleep 1
 check "the browser went there" 'grep -qF "/hello?q=%E7%8C%AB" "$T/mock/visited"'; says "開きました。"
 tools '{"name":"open_website","args":{"url":"file:///etc/passwd"}}'; ask "変なページ"; says "実行できませんでした"
 tools '{"name":"search_web","args":{"query":"東京 天気"}}'; ask "東京の天気は"; says "「東京 天気」を検索しました"
@@ -105,7 +109,7 @@ tools '{"name":"set_volume","args":{"level":30}}'; ask "音量を30にして"; s
 
 echo "== Files"
 D="$HOME/Documents/voicein"; mkdir -p "$D"
-echo "けんさくテスト" >"$D/見積書A社.txt"; echo x >"$D/見積書B社.txt"; echo x >"$D/単独の資料.txt"
+echo "けんさく""テスト" >"$D/見積書A社.txt"; echo x >"$D/見積書B社.txt"; echo x >"$D/単独の資料.txt"
 printf '#!/bin/bash\ntouch %s/ran\n' "$B" >"$D/危ない資料.command"; chmod +x "$D/危ない資料.command"
 sudo mdutil -i on / >/dev/null; mdutil -s /; mdimport "$D"
 for _ in $(seq 30); do [ "$(mdfind -onlyin "$HOME" 'kMDItemFSName == "*見積書*"cd' | wc -l)" -ge 2 ] && break; sleep 1; done
@@ -116,9 +120,11 @@ tools '{"name":"find_files","args":{"words":["危ない"],"then":"open"}}'; ask 
 says "Finderに表示しました"; check "a program is not started" '[ ! -e "$B/ran" ]'
 tools '{"name":"find_files","args":{"words":["見積書"],"then":"open"}}'; ask "見積書を探して"; says "2件見つかりました"
 screencapture -x "$T/files.png"; "$P" pick "$(app_pid)" "A社"; sleep 2; says "見積書A社"
-check "the chosen one opens" '"$P" text $TE | grep -q けんさくテスト'
-tools '{"name":"find_files","args":{"words":["けんさくテスト"],"then":"show"}}'; ask "中身で探して"; sleep 1; says "Finderに表示しました"
-tools '{"name":"find_files","args":{"words":["存在しないもの"],"then":"show"}}'; ask "ないものを探して"; says "合うファイルが見つかりません"
+check "the chosen one opens" '"$P" text $TE | grep -q "けんさく""テスト"'
+# Put together here, as this script itself is a file that Spotlight finds
+inside=けんさく; inside+=テスト; missing=存在しない; missing+=もの
+tools '{"name":"find_files","args":{"words":["'$inside'"],"then":"show"}}'; ask "中身で探して"; sleep 1; says "Finderに表示しました"
+tools '{"name":"find_files","args":{"words":["'$missing'"],"then":"show"}}'; ask "ないものを探して"; says "合うファイルが見つかりません"
 
 echo "== Text"
 front $TE; editor; sleep 0.5

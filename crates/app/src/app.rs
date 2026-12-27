@@ -339,6 +339,7 @@ impl App {
                 } else {
                     NSEvent::mouseLocation()
                 };
+                a.hud.hide_text(&title);
                 menu::offer(&a.menu_target, &title, &items, at);
             });
         });

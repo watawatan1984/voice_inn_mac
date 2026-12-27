@@ -13,7 +13,8 @@ AT=$("$P" wait-text $TE 貼り付けテスト1番 8) && ok "text pasted into Tex
 echo "release to request $(($(tail -1 "$T/mock/log" | cut -d' ' -f1) - UP)) ms, to text $((AT - UP)) ms (the first time TextEdit is asked for its text is slow)"
 read -r _ path secs level _ <<<"$(tail -1 "$T/mock/log")"
 HELD=$((UP - DOWN))
-check "the audio is as long as the key was held ($secs s, $HELD ms)" 'python3 -c "import sys; sys.exit(not -1.3 < $secs - $HELD / 1000 < 0.8)"'
+# Held for 3 s, or longer if the test machine stood still in between
+check "the audio is as long as the key was held ($secs s, $HELD ms)" 'python3 -c "import sys; sys.exit(not 3 - 1.3 < $secs < $HELD / 1000 + 0.8)"'
 check "the audio is not silent" 'python3 -c "import sys; sys.exit(not $level > 0.005)"'
 check "TextEdit is recorded as a detected app" 'grep -q TextEdit "$T/config/voice-in/settings.json"'
 sleep 1.3
