@@ -68,7 +68,8 @@ jobs:
       fail-fast: false
       matrix:
         script: [tests/compare/assist.sh]
-    runs-on: macos-latest
+        os: [macos-latest, macos-15, macos-15-intel]
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 40
     steps:
       - uses: actions/checkout@v5
