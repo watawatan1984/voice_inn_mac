@@ -6,16 +6,11 @@ permissions:
   contents: read
 jobs:
   probe:
-    strategy: {fail-fast: false, matrix: {os: [macos-latest, xcode-27, macos-15-intel]}}
-    runs-on: ${{ matrix.os }}
+    runs-on: xcode-27
     timeout-minutes: 5
     steps:
       - run: |
-          sw_vers; uname -m; cargo --version; cmake --version | head -1; xcrun --show-sdk-version
-          system_profiler SPAudioDataType || true
-          sudo sqlite3 "/Library/Application Support/com.apple.TCC/TCC.db" "select service,client,auth_value from access" || true
-          sqlite3 "$HOME/Library/Application Support/com.apple.TCC/TCC.db" "select service,client,auth_value from access" || true
-          say -v '?' | grep -i ja || true
-          csrutil status || true
-          ls /Applications | grep -i xcode; grep -rl kAXTrustedCheckOptionTargetBundleIdentifier $(xcrun --show-sdk-path)/System/Library/Frameworks/ApplicationServices.framework | head
-          launchctl managername; id -un
+          F=/Applications/Xcode_27.3.app/Contents/Developer/Platforms/MacOSX.platform/Developer/SDKs
+          ls $F
+          H=$(find $F/ -path '*HIServices*' -name AXUIElement.h | head -1); sed -n 1,140p "$H"
+          G=$(find $F/ -path '*CoreGraphics.framework*' -name CGEvent.h | head -1); grep -n -B14 -A3 'CGPreflight\|CGRequest' "$G"
