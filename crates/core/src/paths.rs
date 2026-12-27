@@ -91,11 +91,16 @@ fn xdg(key: &str, fallback: &str) -> PathBuf {
     base.join("voice-in")
 }
 
-/// Keeps a file that could not be read under another name.
+/// Keeps a file that could not be read under another name, and the ones kept
+/// before as well: the first of them may be the only good copy.
 pub fn put_aside(file: &Path) {
-    let mut aside = file.as_os_str().to_owned();
-    aside.push(".broken");
-    let _ = fs::rename(file, aside);
+    let name = |n: u32| {
+        let mut aside = file.as_os_str().to_owned();
+        aside.push(if n == 1 { ".broken".to_string() } else { format!(".broken-{n}") });
+        PathBuf::from(aside)
+    };
+    let free = (1..100).map(name).find(|p| fs::symlink_metadata(p).is_err());
+    let _ = fs::rename(file, free.unwrap_or_else(|| name(100)));
 }
 
 /// Writes through a temporary file, so a crash never leaves half a file behind.
@@ -149,6 +154,18 @@ mod tests {
         assert!(fs::symlink_metadata(&link).unwrap().file_type().is_symlink());
         assert_eq!(fs::metadata(&real).unwrap().permissions().mode() & 0o777, 0o600);
         assert_eq!(fs::read_dir(&d).unwrap().count(), 2);
+    }
+
+    #[test]
+    fn nothing_put_aside_is_lost_to_the_next() {
+        let f = temp_dir("aside").join("s.json");
+        for text in ["one", "two"] {
+            fs::write(&f, text).unwrap();
+            put_aside(&f);
+        }
+        assert!(!f.exists());
+        assert_eq!(fs::read_to_string(f.with_extension("json.broken")).unwrap(), "one");
+        assert_eq!(fs::read_to_string(f.with_extension("json.broken-2")).unwrap(), "two");
     }
 
     #[test]
