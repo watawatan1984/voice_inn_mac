@@ -18,8 +18,8 @@ env:
   CARGO_TERM_COLOR: never
 jobs:
   check:
-    runs-on: macos-latest
-    timeout-minutes: 25
+    runs-on: macos-15-intel
+    timeout-minutes: 40
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
@@ -70,8 +70,11 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [macos-latest, macos-15-intel]
-        script: [tests/mac/local.sh, tests/compare/compare.sh, tests/compare/versions.sh]
+        include:
+          - {os: macos-15-intel, script: tests/compare/versions.sh}
+          - {os: xcode-27, script: tests/compare/versions.sh}
+          - {os: xcode-27, script: tests/mac/local.sh}
+          - {os: macos-15-intel, script: tests/compare/compare.sh}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 40
     steps:

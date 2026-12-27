@@ -74,7 +74,8 @@ class H(BaseHTTPRequestHandler):
             return self.answer(200, {"candidates": [{"content": {"role": "model", "parts": parts}, "finishReason": "STOP"}]})
         # One at a time, telling what is left
         c, rest = calls[0], calls[1:]
-        json.dump(rest, open(os.path.join(out, "tools"), "w"))
+        # The last one is chosen again by every later request
+        json.dump(rest or calls, open(os.path.join(out, "tools"), "w"))
         args = {**c["args"], **({"still_to_do": "残りもして"} if rest else {})}
         call = {"id": "1", "type": "function", "function": {"name": c["name"], "arguments": json.dumps(args)}}
         self.answer(200, {"choices": [{"index": 0, "finish_reason": "tool_calls", "message": {"role": "assistant", "tool_calls": [call]}}]})
