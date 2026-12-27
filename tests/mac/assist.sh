@@ -162,7 +162,12 @@ check "the chosen one opens" '"$P" text $TE | grep -q "けんさく""テスト"'
 # Put together here, as this script itself is a file that Spotlight finds
 inside=けんさく; inside+=テスト; missing=存在しない; missing+=もの
 # Spotlight reads the contents some time after the names
-for i in $(seq 60); do mdfind -onlyin "$D" "kMDItemTextContent == \"*$inside*\"cd" | grep -q A社 && break; sleep 1; done
+for i in $(seq 180); do
+  mdfind -onlyin "$D" "kMDItemTextContent == \"*$inside*\"cd" | grep -q A社 && break
+  # On a busy Mac it can miss the first call
+  [ $((i % 20)) != 0 ] || { touch "$D/見積書A社.txt"; mdimport "$D/見積書A社.txt"; }
+  sleep 1
+done
 echo "contents known after $i s; other ways to ask find: $(mdfind -onlyin "$D" "$inside" | wc -l), $(mdfind -onlyin "$D" "kMDItemTextContent == \"$inside\"cdw" | wc -l), $(mdfind -onlyin "$D" "kMDItemTextContent == \"$inside*\"cdw" | wc -l)"
 tools '{"name":"find_files","args":{"words":["'$inside'"],"then":"show"}}'; ask "中身で探して"; sleep 1; says "Finderに表示しました"
 tools '{"name":"find_files","args":{"words":["'$missing'"],"then":"show"}}'; ask "ないものを探して"; says "合うファイルが見つかりません"

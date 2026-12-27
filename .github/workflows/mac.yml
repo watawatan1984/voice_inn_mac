@@ -59,7 +59,7 @@ jobs:
         timeout-minutes: 8
       - run: tests/mac/assist.sh
         if: ${{ !cancelled() }}
-        timeout-minutes: 15
+        timeout-minutes: 18
       - name: The install command from the README
         run: |
           scripts/build-app.sh --install
