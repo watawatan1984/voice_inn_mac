@@ -36,10 +36,9 @@ pub fn transcribe(job: &Job, http: &Http, pcm: &[i16]) -> Result<Transcript, Str
     let mut note = None;
     let mut refined = refine(job, http, &auth, raw, &job.groq_refine);
     if matches!(refined, Err(Some(404 | 400))) && job.groq_refine != GROQ_REFINE {
-        note = Some(job.msg(
-            "note_model_fallback",
-            &[("old", &job.groq_refine), ("new", GROQ_REFINE)],
-        ));
+        note = Some(
+            job.msg("note_model_fallback", &[("old", &job.groq_refine), ("new", GROQ_REFINE)]),
+        );
         refined = refine(job, http, &auth, raw, GROQ_REFINE);
     }
     Ok(match refined {
@@ -76,7 +75,13 @@ fn form(job: &Job, pcm: &[i16]) -> Vec<u8> {
 }
 
 /// `Err` holds the HTTP status when there was one.
-fn refine(job: &Job, http: &Http, auth: &str, raw: &str, model: &str) -> Result<String, Option<u16>> {
+fn refine(
+    job: &Job,
+    http: &Http,
+    auth: &str,
+    raw: &str,
+    model: &str,
+) -> Result<String, Option<u16>> {
     let mut body = json!({
         "model": model,
         "messages": [
@@ -105,5 +110,9 @@ fn refine(job: &Job, http: &Http, auth: &str, raw: &str, model: &str) -> Result<
     }
     let v: Value = serde_json::from_str(&reply.body).unwrap_or_default();
     let text = v["choices"][0]["message"]["content"].as_str().unwrap_or("").trim();
-    if text.is_empty() { Err(None) } else { Ok(text.to_string()) }
+    if text.is_empty() {
+        Err(None)
+    } else {
+        Ok(text.to_string())
+    }
 }

@@ -39,7 +39,9 @@ fn body(pcm: &[i16], prompt: &str, thinking: Option<Value>) -> Vec<u8> {
     }
     // Written by hand so that the audio is not copied through a JSON tree.
     let mut s = String::with_capacity(pcm.len() * 8 / 3 + prompt.len() * 2 + 512);
-    s.push_str(r#"{"contents":[{"role":"user","parts":[{"inline_data":{"mime_type":"audio/wav","data":""#);
+    s.push_str(
+        r#"{"contents":[{"role":"user","parts":[{"inline_data":{"mime_type":"audio/wav","data":""#,
+    );
     base64::engine::general_purpose::STANDARD.encode_string(audio::wav(pcm), &mut s);
     s.push_str(r#""}},{"text":"#);
     s.push_str(&json!(prompt).to_string());
@@ -57,7 +59,8 @@ pub fn transcribe(job: &Job, http: &Http, pcm: &[i16]) -> Result<Transcript, Str
         if reply.status == 404 && model != GEMINI_DEFAULT {
             // Google retires models, and some only answer accounts that used
             // them before. The words just spoken should not be lost over that.
-            out.note = Some(job.msg("note_model_fallback", &[("old", &model), ("new", GEMINI_DEFAULT)]));
+            out.note =
+                Some(job.msg("note_model_fallback", &[("old", &model), ("new", GEMINI_DEFAULT)]));
             model = GEMINI_DEFAULT.to_string();
             reply = send(job, http, part, &model)?;
         }
@@ -74,7 +77,8 @@ fn send(job: &Job, http: &Http, pcm: &[i16], model: &str) -> Result<Reply, Strin
     let headers = [("x-goog-api-key", job.key()?), ("Content-Type", "application/json")];
     let post = |thinking: Option<Value>| {
         let body = body(pcm, &job.prompts.gemini, thinking);
-        http.post(&job.base, &path, &headers, &body, timeout_for(pcm)).map_err(|e| job.http_error(e))
+        http.post(&job.base, &path, &headers, &body, timeout_for(pcm))
+            .map_err(|e| job.http_error(e))
     };
     let level = thinking(model);
     let tried = level.is_some();

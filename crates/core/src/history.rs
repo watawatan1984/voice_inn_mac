@@ -23,7 +23,11 @@ impl Item {
 
     /// The text, or the reason there is none.
     pub fn body(&self) -> &str {
-        if self.is_text() { self.text.trim() } else { self.error.trim() }
+        if self.is_text() {
+            self.text.trim()
+        } else {
+            self.error.trim()
+        }
     }
 
     pub fn preview(&self) -> String {
