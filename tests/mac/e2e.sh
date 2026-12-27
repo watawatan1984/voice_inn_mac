@@ -12,7 +12,8 @@ speak 3
 AT=$("$P" wait-text $TE 貼り付けテスト1番 8) && ok "text pasted into TextEdit" || { bad "text pasted into TextEdit"; screencapture -x "$T/first.png" && show "$T/first.png"; applog; }
 echo "release to request $(($(tail -1 "$T/mock/log" | cut -d' ' -f1) - UP)) ms, to text $((AT - UP)) ms (the first time TextEdit is asked for its text is slow)"
 read -r _ path secs level _ <<<"$(tail -1 "$T/mock/log")"
-check "about 3 s of audio arrived ($secs)" 'python3 -c "import sys; sys.exit(not 1.8 < $secs < 3.4)"'
+HELD=$((UP - DOWN))
+check "the audio is as long as the key was held ($secs s, $HELD ms)" 'python3 -c "import sys; sys.exit(not -1.3 < $secs - $HELD / 1000 < 0.8)"'
 check "the audio is not silent" 'python3 -c "import sys; sys.exit(not $level > 0.005)"'
 check "TextEdit is recorded as a detected app" 'grep -q TextEdit "$T/config/voice-in/settings.json"'
 sleep 1.3

@@ -87,10 +87,10 @@ front() { open -b "$1"; sleep 0.5; }
 editor() { : >"$T/note.txt"; open -e "$T/note.txt"; sleep 2; }
 requests() { wc -l <"$T/mock/log" | tr -d ' '; }
 
-# speak SECONDS_HELD: holds left Option while the voice plays; sets UP to the
-# time of the release
+# speak SECONDS_HELD: holds left Option while the voice plays; sets DOWN and UP
+# to the times of the press and the release
 speak() {
-  "$P" down 58 >/dev/null
+  DOWN=$("$P" down 58)
   local player=
   if [ "${2:-voice}" = voice ]; then afplay "$T/voice.aiff" & player=$!; fi
   sleep "$1"
