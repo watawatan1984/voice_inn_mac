@@ -1,0 +1,85 @@
+# Shared by the Mac tests. They change permissions and audio devices, so they
+# are only for a throwaway machine such as a GitHub runner.
+set -uo pipefail
+[ "${CI:-}" = true ] || { echo "only for CI machines" >&2; exit 1; }
+cd "$(dirname "${BASH_SOURCE[0]}")/../.."
+ROOT="$PWD"
+T="${RUNNER_TEMP:-/tmp}/voicein"; mkdir -p "$T"
+P="$T/probe"
+APP="$ROOT/dist/Voice In.app"
+ID=com.watawatan1984.voice-in
+PASS=0 FAIL=0
+ok() { PASS=$((PASS + 1)); echo "PASS: $1"; }
+bad() { FAIL=$((FAIL + 1)); echo "FAIL: $1"; }
+check() { if eval "$2"; then ok "$1"; else bad "$1 [$2]"; fi; }
+
+build_probe() { swiftc -O tests/mac/probe.swift -o "$P" 2>&1 | grep -i error; "$P" ms >/dev/null; }
+
+# What the virtual sound device of the runner plays has to come back as its input
+audio_loopback() {
+  osascript -e 'set volume output volume 100' -e 'set volume input volume 100'
+  say -v Kyoko -o "$T/voice.aiff" "えーっと、パイソンでスクリプトを書いて、ギットハブにプッシュしてください。"
+  afinfo "$T/voice.aiff" | grep -i duration
+  "$P" level 1
+  afplay "$T/voice.aiff" & "$P" level 2; wait $!
+}
+
+# grant SERVICE / revoke SERVICE for the app under test
+tcc() {
+  local db
+  for db in "/Library/Application Support/com.apple.TCC/TCC.db" "$HOME/Library/Application Support/com.apple.TCC/TCC.db"; do
+    sudo sqlite3 "$db" "$1" 2>/dev/null
+  done
+}
+grant() {
+  tcc "INSERT OR REPLACE INTO access (service,client,client_type,auth_value,auth_reason,auth_version,indirect_object_identifier_type,indirect_object_identifier,flags) VALUES ('$1','$ID',0,2,4,1,0,'UNUSED',0);"
+}
+revoke() { tcc "DELETE FROM access WHERE service='$1' AND client='$ID';"; }
+
+start_mock() {
+  mkdir -p "$T/mock"; echo ok >"$T/mock/mode"; : >"$T/mock/log"
+  python3 tests/mac/mock_server.py 8765 "$T/mock" & MOCK=$!
+  sleep 1
+}
+
+app_pid() { pgrep -x voice-in | head -1; }
+stop_app() { pkill -x voice-in; for _ in $(seq 20); do pgrep -x voice-in >/dev/null || break; sleep 0.1; done; }
+
+# start_app PROVIDER: through LaunchServices, so that macOS judges the app by its
+# own permissions and not by those of this shell
+start_app() {
+  stop_app
+  mkdir -p "$T/config/voice-in"
+  cat >"$T/config/voice-in/.env" <<X
+AI_PROVIDER='$1'
+GEMINI_API_KEY='test'
+GROQ_API_KEY='test'
+GOOGLE_GEMINI_BASE_URL='http://127.0.0.1:8765'
+GROQ_BASE_URL='http://127.0.0.1:8765'
+X
+  open -n --env XDG_CONFIG_HOME="$T/config" --env XDG_STATE_HOME="$T/state" --env XDG_DATA_HOME="$T/data" "$APP"
+  for _ in $(seq 50); do [ -n "$(app_pid)" ] && break; sleep 0.1; done
+  sleep 2
+}
+applog() { cat "$T/state/voice-in/app.log"; }
+
+editor() {
+  osascript -e 'tell application "TextEdit" to activate' -e 'tell application "TextEdit" to make new document' >/dev/null
+  sleep 1.5
+}
+requests() { wc -l <"$T/mock/log" | tr -d ' '; }
+
+# speak SECONDS_HELD: holds left Option while the voice plays; sets UP to the
+# time of the release
+speak() {
+  "$P" down 58 >/dev/null
+  local player=
+  if [ "${2:-voice}" = voice ]; then afplay "$T/voice.aiff" & player=$!; fi
+  sleep "$1"
+  UP=$("$P" up 58)
+  [ -z "$player" ] || { kill $player; wait $player; } 2>/dev/null
+}
+mem() { footprint -p "$1" 2>/dev/null | grep -m1 -o 'Footprint: [0-9.]* [KMG]B'; }
+
+# show FILE...: pictures go into the log, because artifacts cannot be fetched everywhere
+show() { (cd "$(dirname "$1")" && tar czf - $(for f in "$@"; do basename "$f"; done) | base64 | sed 's/^/IMG:/'); }
