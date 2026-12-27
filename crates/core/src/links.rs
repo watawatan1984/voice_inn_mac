@@ -184,7 +184,9 @@ impl Link {
                     if value.contains('/') || value == ".." || value == "." || value.is_empty() {
                         return Err(Refused::BadWords);
                     }
-                    out.push_str(&value);
+                    // In a file:// address "%2F" would become a slash later.
+                    let is_address = !start.starts_with(['/', '~']);
+                    out.push_str(&if is_address { encoded(&value) } else { value });
                 }
                 _ if raw => out.push_str(&tidy(&value)),
                 // Raycast takes arguments as JSON inside the address. A quote
@@ -481,6 +483,13 @@ mod tests {
         }
         for up in ["..", "../../etc", "a/b", "."] {
             assert_eq!(fill("~/Projects/{argument}", Some(up)), "BadWords", "{up}");
+        }
+        for (said, name) in [("..%2F..%2Fetc", "..%2F..%2Fetc"), ("100%", "100%"), ("メモ", "メモ")]
+        {
+            for start in ["file:///Users/me/a/", "~/a/"] {
+                let to = fill(&format!("{start}{{argument}}"), Some(said));
+                assert_eq!(to, format!("file /Users/me/a/{name}"));
+            }
         }
         // A quote in the words does not add an argument of its own.
         let link = "raycast://extensions/a/b/c?arguments=%7B%22q%22%3A%22{argument}%22%7D";
