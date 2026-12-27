@@ -36,7 +36,7 @@ for m in small-q5_1 large-v3-turbo-q5_0; do
 done
 
 echo "== What the app itself recorded"
-start_app off; editor; "$P" down 58 >/dev/null; sleep 0.3; afplay "$T/voice.aiff" & sleep 5.8; "$P" up 58 >/dev/null; sleep 2
+start_app off; editor; allow_mic; "$P" down 58 >/dev/null; sleep 0.3; afplay "$T/voice.aiff" & sleep 5.8; "$P" up 58 >/dev/null; sleep 2
 python3 -c "open('$T/app.pcm','wb').write(open('$T/mock/last.wav','rb').read()[44:])"
 for m in small-q5_1 large-v3-turbo-q5_0; do
   "$W" transcribe --model "$M/ggml-$m.bin" --gpu 0 --language ja --prompt "$HINT" <"$T/app.pcm" | tee "$T/out"
