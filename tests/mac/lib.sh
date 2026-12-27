@@ -14,7 +14,7 @@ ok() { PASS=$((PASS + 1)); echo "PASS: $1"; }
 bad() { FAIL=$((FAIL + 1)); echo "FAIL: $1"; }
 check() { if eval "$2"; then ok "$1"; else bad "$1 [$2]"; fi; }
 
-build_probe() { swiftc -O tests/mac/probe.swift -o "$P" 2>&1 | grep -i error; "$P" ms >/dev/null; }
+build_probe() { swiftc -O tests/mac/probe.swift -o "$P" 2>&1 | grep -A3 error; "$P" ms >/dev/null || exit 1; }
 
 # The runner has a virtual sound device that swallows what is played. A tap on
 # the system's sound, offered as a microphone, closes the loop.
