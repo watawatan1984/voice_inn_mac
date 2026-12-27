@@ -514,6 +514,8 @@ impl Host for Bridge<'_> {
         let s = recording.stats;
         if s.seconds > 0.0 {
             info!("dropped as silence: {:.2} s, peak {:.3}, level {:.4}", s.seconds, s.peak, s.rms);
+        } else {
+            info!("no sound arrived from the microphone");
         }
         if let Some(e) = a.engine.take() {
             // Dropping the prepared engine ends it, off the main thread.

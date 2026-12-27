@@ -87,15 +87,15 @@ N=$(requests); echo "before: $(mem "$(app_pid)")"
 python3 - "$T/tone.wav" <<'X'
 import array, math, sys, wave
 w = wave.open(sys.argv[1], "wb"); w.setnchannels(1); w.setsampwidth(2); w.setframerate(16000)
-w.writeframes(array.array("h", (int(8000 * math.sin(i / 6)) for i in range(16000 * 90))).tobytes())
+w.writeframes(array.array("h", (int(8000 * math.sin(i / 6)) for i in range(16000 * 260))).tobytes())
 X
 afplay "$T/tone.wav" & TONE=$!; sleep 2
-for i in $(seq 25); do speak 0.6 quiet; sleep 0.6; done; sleep 1
+for i in $(seq 150); do speak 0.6 quiet; sleep 0.6; done; sleep 1
 kill $TONE
-echo "after 25: $(mem "$(app_pid)")"
-check "all 25 went through ($(($(requests) - N)))" '[ $(($(requests) - N)) = 25 ]'
+echo "after 150: $(mem "$(app_pid)")"
+check "all 150 went through ($(($(requests) - N)))" '[ $(($(requests) - N)) = 150 ]'
 
-echo "== Log"; applog | grep -v "pasted\|recording at" | tail -70
+echo "== Log"; applog | grep -v "pasted\|recording at" | tail -500
 check "no key and no spoken text in the log" '! applog | grep -q "貼り付けテスト\|GEMINI_API_KEY"'
 stop_app; kill $MOCK
 echo "$PASS passed, $FAIL failed"; [ $FAIL = 0 ]
