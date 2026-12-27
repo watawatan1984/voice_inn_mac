@@ -80,7 +80,7 @@ says "「日報」を動かしますか"; check "a script the AI chose waits for
 ask "今日の日報を出しておいて"; "$P" pick "$(app_pid)" "を動かす"; sleep 1.5
 check "but runs on a yes" 'grep -qx "0 arguments" "$B/nippo.out"'; says "「日報」が終わりました"
 mv "$B/nippo.out" "$B/second.out"
-ask "今日の日報を出しておいて"; hears "サーバーをお願い"; tools '{"name":"run_registered","args":{"name":"サーバー"}}'
+ask "今日の日報を出しておいて"; hears "裏で動くあれを頼む"; tools '{"name":"run_registered","args":{"name":"サーバー"}}'
 KEY=54 speak 1.2; sleep 2; "$P" pick "$(app_pid)" "「日報」を動かす"; sleep 2
 check "an earlier menu cannot answer a later question" '[ ! -e "$B/nippo.out" ] && [ ! -e "$B/server.pid" ]'
 "$P" pick "$(app_pid)" "やめる"; sleep 1; check "and the later one can be turned down" '[ ! -e "$B/server.pid" ] && [ ! -e "$B/hacked" ]'
@@ -110,7 +110,8 @@ visited() { for _ in $(seq 40); do grep -qF "$1" "$T/mock/visited" 2>/dev/null &
 N=$(requests); ask "テスト検索で猫&犬。"
 check "a link opens with the words in it, without asking the AI" 'visited "/find?q=%E7%8C%AB%26%E7%8A%AC" && [ $(($(requests) - N)) = 1 ]'; says "「テスト検索」を開きました"
 ask "テスト検索"; says "入れる言葉も続けて"
-ask "作業場所を開いて"; sleep 1; check "a folder" '[ "$("$P" front)" = com.apple.finder ]'
+ask "作業場所を開いて"; says "を開きました"; for _ in $(seq 10); do [ "$("$P" front)" = com.apple.finder ] && break; sleep 0.5; done
+check "a folder" '[ "$("$P" front)" = com.apple.finder ]'; "$P" front
 ask "読み物"; sleep 1.5; check "a file, with the app it is set to" '"$P" text $TE | grep -q よみもの'
 ask "使えないリンク"; says "リンクを使えません"
 ask "コピーの履歴"; says "Raycastが見つからないので"
@@ -168,7 +169,11 @@ tools '{"name":"find_files","args":{"words":["'$missing'"],"then":"show"}}'; ask
 
 cp "$D/単独の資料.txt" "$D/変な資料.txt"; chmod +x "$D/変な資料.txt"; mdimport "$D"
 # As a downloaded archive can bring it along: open this text with Terminal
-xattr -wx com.apple.LaunchServices.OpenWith "$(python3 -c "import plistlib; print(plistlib.dumps({'version': 0, 'bundleidentifier': 'com.apple.Terminal', 'path': '/System/Applications/Utilities/Terminal.app'}, fmt=plistlib.FMT_BINARY).hex())")" "$D/変な資料.txt"
+cat >"$T/mark.py" <<'X'
+import plistlib
+print(plistlib.dumps({"version": 0, "bundleidentifier": "com.apple.Terminal", "path": "/System/Applications/Utilities/Terminal.app"}, fmt=plistlib.FMT_BINARY).hex())
+X
+MARK=$(python3 "$T/mark.py"); xattr -wx com.apple.LaunchServices.OpenWith "$MARK" "$D/変な資料.txt"; xattr "$D/変な資料.txt"
 for _ in $(seq 30); do mdfind -onlyin "$HOME" 'kMDItemFSName == "*変な*"cd' | grep -q 変な && break; sleep 1; done
 tools '{"name":"find_files","args":{"words":["変な"],"then":"open"}}'; ask "変な資料を開いて見せて"; sleep 2
 says "Finderに表示しました"; check "a text that wants to be run is not opened" '! pgrep -x Terminal'
@@ -200,11 +205,11 @@ afplay "$T/long.aiff" & PLAYER=$!; sleep 1
 check "a shortcut with the assist key is not a request" '[ $(requests) = $N ]'
 "$P" down 58 >/dev/null; sleep 0.8; "$P" down 54 >/dev/null; sleep 0.3; "$P" up 54 >/dev/null; sleep 1.4; "$P" up 58 >/dev/null; sleep 1.5
 { kill $PLAYER; wait $PLAYER; } 2>/dev/null
-read -r _ _ secs _ _ <<<"$(tail -1 "$T/mock/log")"
-check "the assist key does not cut a dictation short ($secs s)" '[ $(requests) = $((N + 1)) ] && python3 -c "import sys; sys.exit(not $secs > 1.3)"'
+read -r _ _ secs _ _ <<<"$(spoken)"
+check "the assist key does not cut a dictation short ($secs s)" '[ $(requests) = $((N + 2)) ] && python3 -c "import sys; sys.exit(not $secs > 1.3)"'
 
 "$P" down 54 >/dev/null; sleep 0.8; "$P" click; sleep 0.4; "$P" up 54 >/dev/null; sleep 1.5
-check "nor is a click with it" '[ $(requests) = $((N + 1)) ]'
+check "nor is a click with it" '[ $(requests) = $((N + 2)) ]'
 
 echo "== NVIDIA"
 start_app nvidia; front $TE; sleep 0.5; N=$(requests); ask "日報"

@@ -16,7 +16,7 @@
 | --- | --- | --- | --- |
 | 高 | 転送（リダイレクト）された先へ、Gemini のキーと話した内容がそのまま送られた | 転送に従わない | `providers/tests.rs` `errors_say_what_to_do_and_never_show_the_key` |
 | 高 | 接続先を `http://` に書き換えると、キーと内容が暗号なしで送られた | `https` とこの Mac の中だけに送る | 同上、`providers/http.rs` |
-| 高 | ほかのプログラムが、起動のときに中へコードを入れ、マイクやキー操作の許可を使えた | Hardened Runtime を付けて署名 | `tests/mac/e2e.sh`「Closed to other programs」 |
+| 高 | ほかのプログラムが、起動のときに中へコードを入れ、マイクやキー操作の許可を使えた | Hardened Runtime を付けて署名 | `tests/mac/e2e.sh`「Closed to other programs」（署名の確認まで） |
 | 高 | 前に出た確認のメニューを押すと、あとから来た別の質問（スクリプトの実行など）への「はい」になった | メニューに番号を付け、今の質問のものだけを受け取る | `tests/mac/assist.sh`「an earlier menu…」 |
 | 高 | 文字起こしに改行が入ると、ターミナルに貼り付けたときにコマンドとして動くことがあった | ターミナルには1行にして貼り付け、制御文字を取り除く | `tests/mac/e2e.sh`「Safe to paste」 |
 | 高 | 実行できるファイルに「ターミナルで開く」という印が付いていると、書類として開いたつもりで動くことがあった | その印のあるものは Finder に表示するだけ | `tests/mac/assist.sh`「a text that wants to be run…」 |
@@ -58,6 +58,7 @@
 
 - 本物の API キーでの動き。各社の資料に合わせて作った試験用サーバーで確かめています。
 - 本物の MacBook Air とマイク、macOS 27.3 の新しい許可。
+- コードを入れられないことの実演。GitHub の Mac は、この保護を支える macOS の機能（SIP）が切ってあり、署名が正しいことまでしか見られません。
 - 本物の Raycast。`raycast://` を受け取る代わりのアプリで、正しいリンクが渡ることを確かめています。
 
 点検は「もう穴がない」ことの証明ではありません。

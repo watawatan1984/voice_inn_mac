@@ -167,7 +167,9 @@ impl Job {
             Ok(_) => t(&self.lang, "why_empty", &[]),
             Err(e) => e,
         };
-        let note = t(&self.lang, "note_unrefined", &[("reason", &why)]);
+        // The reason is a sentence of its own, put into brackets here.
+        let why = why.trim_end_matches(['。', '.']);
+        let note = t(&self.lang, "note_unrefined", &[("reason", why)]);
         Transcript { note: join(heard.note, Some(note)), ..heard }
     }
 

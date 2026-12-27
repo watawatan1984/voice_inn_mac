@@ -9,6 +9,7 @@ use crate::app;
 use crate::log::{info, warning};
 use crate::target;
 use objc2::rc::autoreleasepool;
+use objc2_app_kit::NSWorkspace;
 use objc2_foundation::{NSFileManager, NSString};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::sync_channel;
@@ -390,7 +391,8 @@ fn find(search: &FileSearch) -> Vec<PathBuf> {
 pub fn show_file(path: &Path, open_it: bool, lang: &str) -> Result<String, String> {
     let name = shown_name(path);
     let real = path.canonicalize().unwrap_or_default();
-    let (result, key) = if open_it && is_document(&real) && !names_its_opener(&real) {
+    let opens = (is_document(&real) || is_folder(&real)) && !names_its_opener(&real);
+    let (result, key) = if open_it && opens {
         (open(&[&real.to_string_lossy()]), "assist_opened")
     } else {
         (open(&["-R", &path.to_string_lossy()]), "assist_shown")
@@ -398,6 +400,15 @@ pub fn show_file(path: &Path, open_it: bool, lang: &str) -> Result<String, Strin
     match result {
         Ok(()) => Ok(t(lang, key, &[("names", &name)])),
         Err(e) => Err(t(lang, "assist_failed", &[("name", &name), ("error", &e)])),
+    }
+}
+
+/// Whether it is a plain folder. One with a dot in its name can also be an app
+/// or another package, which only the system can tell.
+fn is_folder(path: &Path) -> bool {
+    path.is_dir() && !path.join("Contents").exists() && {
+        let path = NSString::from_str(&path.to_string_lossy());
+        autoreleasepool(|_| !NSWorkspace::sharedWorkspace().isFilePackageAtPath(&path))
     }
 }
 
