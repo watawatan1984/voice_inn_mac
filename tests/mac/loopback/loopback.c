@@ -150,7 +150,7 @@ static OSStatus Settable(AudioServerPlugInDriverRef d, AudioObjectID o, pid_t p,
            a->mSelector == kAudioStreamPropertyPhysicalFormat || a->mSelector == kAudioStreamPropertyIsActive;
     return 0;
 }
-static OSStatus Size(AudioServerPlugInDriverRef d, AudioObjectID o, pid_t p, const AudioObjectPropertyAddress *a, UInt32 qs, const void *q, UInt32 *out) {
+static OSStatus GetSize(AudioServerPlugInDriverRef d, AudioObjectID o, pid_t p, const AudioObjectPropertyAddress *a, UInt32 qs, const void *q, UInt32 *out) {
     Value v;
     return Look(o, a, &v, out) ? 0 : kAudioHardwareUnknownPropertyError;
 }
@@ -209,6 +209,6 @@ __attribute__((visibility("default"))) void *LoopbackCreate(CFAllocatorRef a, CF
     if (!CFEqual(type, kAudioServerPlugInTypeUUID)) return NULL;
     gInterface = (AudioServerPlugInDriverInterface){
         NULL, Query, AddRef, Release, Initialize, CreateDevice, DestroyDevice, Client, Client, Change, Change,
-        Has, Settable, Size, Get, Set, StartIO, StopIO, ZeroTime, WillDo, Around, DoIO, Around };
+        Has, Settable, GetSize, Get, Set, StartIO, StopIO, ZeroTime, WillDo, Around, DoIO, Around };
     return gDriver;
 }
