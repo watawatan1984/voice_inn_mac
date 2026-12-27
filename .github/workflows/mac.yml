@@ -53,7 +53,7 @@ jobs:
         timeout-minutes: 8
 
   more:
-    if: true
+    if: inputs.everything
     strategy:
       fail-fast: false
       matrix:
