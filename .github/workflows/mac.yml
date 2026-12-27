@@ -1,7 +1,7 @@
 name: mac
 on:
   push:
-    branches: [rust-mac]
+    branches: [mac-rust]
 permissions:
   contents: read
 concurrency:
@@ -22,7 +22,6 @@ jobs:
             target
           key: check-${{ hashFiles('Cargo.lock') }}
       - run: cargo fmt --all --check
-      - run: cargo clippy --workspace --all-targets -- -D warnings
       - run: cargo test --workspace
       - name: Draw every window
         run: |
@@ -31,6 +30,7 @@ jobs:
           VOICEIN_SNAPSHOT_DIR="$PWD/shots" perl -e 'alarm 60; exec @ARGV' target/debug/voice-in || true
           cat "$HOME/.local/state/voice-in/app.log"
           cd shots; tar czf - *.png | base64 | sed 's/^/IMG:/'
+      - run: cargo clippy --workspace --all-targets -- -D warnings
   e2e:
     runs-on: macos-latest
     timeout-minutes: 30

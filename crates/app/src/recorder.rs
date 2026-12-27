@@ -44,7 +44,7 @@ impl Recorder {
             .name("audio".into())
             .stack_size(256 * 1024)
             .spawn(move || {
-                let mut recording: Option<(Stream, Arc<Mutex<Option<Capture>>>)> = None;
+                let mut recording: Option<(Stream, Sink)> = None;
                 let mut meter: Option<Stream> = None;
                 for cmd in rx {
                     match cmd {
@@ -138,6 +138,8 @@ fn find(device: &InputDevice) -> Option<Device> {
     })
 }
 
+/// Where the audio thread of the system leaves the samples.
+type Sink = Arc<Mutex<Option<Capture>>>;
 type OpenConfig = (Device, StreamConfig, SampleFormat);
 
 fn open(input: &Input) -> Result<OpenConfig, String> {
@@ -148,11 +150,7 @@ fn open(input: &Input) -> Result<OpenConfig, String> {
     Ok((device, config.config(), config.sample_format()))
 }
 
-fn start(
-    input: &Input,
-    max: u32,
-    on_error: &OnError,
-) -> Result<(Stream, Arc<Mutex<Option<Capture>>>), String> {
+fn start(input: &Input, max: u32, on_error: &OnError) -> Result<(Stream, Sink), String> {
     let (device, config, format) = open(input)?;
     let capture = Capture::new(config.channels, config.sample_rate, input.gain_db, max);
     let capture = Arc::new(Mutex::new(Some(capture)));
