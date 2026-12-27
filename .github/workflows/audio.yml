@@ -4,8 +4,7 @@ concurrency: {group: audio, cancel-in-progress: true}
 permissions: {contents: read}
 jobs:
   a:
-    runs-on: {push: {branches: [audio-probe]}}
-concurrency: {group: audio, cancel-in-progress: true}
+    runs-on: macos-latest
     timeout-minutes: 8
     steps:
       - uses: actions/checkout@v5
