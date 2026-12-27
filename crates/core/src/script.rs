@@ -50,14 +50,20 @@ fn command(path: &Path) -> Result<Command, Refused> {
     Ok(Command::new(path))
 }
 
-pub fn start(path: &Path) -> Result<Script, Refused> {
+/// Starts it in `folder`, or in its own.
+pub fn start(path: &Path, folder: Option<&Path>) -> Result<Script, Refused> {
     let mut c = command(path)?;
     // Both streams into one, so that the last line is the last line.
     let (output, theirs) = UnixStream::pair().map_err(Refused::Other)?;
     let theirs = OwnedFd::from(theirs);
     let again = theirs.try_clone().map_err(Refused::Other)?;
     c.stdin(Stdio::null()).stdout(theirs).stderr(again);
-    c.current_dir(path.parent().unwrap_or(Path::new("/")));
+    let own = path.parent().unwrap_or(Path::new("/"));
+    let folder = folder.map(|f| own.join(f));
+    if folder.as_ref().is_some_and(|f| !f.is_dir()) {
+        return Err(Refused::Missing);
+    }
+    c.current_dir(folder.as_deref().unwrap_or(own));
     // An app started from the Dock knows neither Homebrew nor the character
     // set, both of which a Terminal window has.
     let known = std::env::var("PATH").unwrap_or_else(|_| "/usr/bin:/bin:/usr/sbin:/sbin".into());
@@ -122,27 +128,49 @@ pub fn stop(group: i32) {
 /// Runs one of the system's own programs and returns what it printed, or `None`
 /// when it failed or took too long.
 pub fn output_of(program: &str, args: &[&str], limit: Duration) -> Option<Vec<u8>> {
+    let (ok, all) = run(program, args, limit, false).ok()?;
+    ok.then_some(all)
+}
+
+/// The same for a program that has nothing to say unless it fails. The error is
+/// the first line of its complaint.
+pub fn succeeds(program: &str, args: &[&str], limit: Duration) -> Result<(), String> {
+    match run(program, args, limit, true) {
+        Ok((true, _)) => Ok(()),
+        Ok((false, all)) => {
+            Err(String::from_utf8_lossy(&all).lines().next().unwrap_or("").trim().to_string())
+        }
+        Err(e) => Err(e.to_string()),
+    }
+}
+
+/// Whether it succeeded, and what it wrote to its output (or its error output).
+fn run(program: &str, args: &[&str], limit: Duration, errors: bool) -> io::Result<(bool, Vec<u8>)> {
+    let when = |on: bool| if on { Stdio::piped() } else { Stdio::null() };
     let mut child = Command::new(program)
         .args(args)
         .env("LC_CTYPE", "UTF-8")
         .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-        .ok()?;
-    let mut stdout = child.stdout.take()?;
+        .stdout(when(!errors))
+        .stderr(when(errors))
+        .spawn()?;
+    let from: Option<Box<dyn Read + Send>> = match (child.stdout.take(), child.stderr.take()) {
+        (Some(o), _) => Some(Box::new(o)),
+        (_, Some(e)) => Some(Box::new(e)),
+        _ => None,
+    };
     let (tx, rx) = mpsc::channel();
     std::thread::spawn(move || {
         let mut all = Vec::new();
-        let _ = stdout.read_to_end(&mut all);
+        let _ = from.map(|f| f.take(50_000_000).read_to_end(&mut all));
         let _ = tx.send(all);
     });
     let Ok(all) = rx.recv_timeout(limit) else {
         let _ = child.kill();
         let _ = child.wait();
-        return None;
+        return Err(io::ErrorKind::TimedOut.into());
     };
-    child.wait().ok()?.success().then_some(all)
+    Ok((child.wait()?.success(), all))
 }
 
 fn last_line(bytes: &[u8]) -> String {
@@ -179,7 +207,7 @@ mod tests {
     }
 
     fn run(name: &str, text: &str) -> Ended {
-        start(&script(name, text)).unwrap().wait()
+        start(&script(name, text), None).unwrap().wait()
     }
 
     #[test]
@@ -194,6 +222,10 @@ mod tests {
     fn starts_in_its_own_folder_with_homebrew_in_reach_and_no_input() {
         let e = run("sc3", "#!/bin/sh\nread x; echo \"$(ls | wc -l | tr -d ' ') $PATH\"\n");
         assert!(e.last_line.starts_with("1 /opt/homebrew/bin:/usr/local/bin:/"), "{e:?}");
+        let p = script("sc9", "#!/bin/sh\npwd\n");
+        let e = start(&p, Some(Path::new("/usr"))).unwrap().wait();
+        assert_eq!(e.last_line, "/usr");
+        assert!(matches!(start(&p, Some(Path::new("/no/such"))), Err(Refused::Missing)));
     }
 
     #[test]
@@ -208,7 +240,7 @@ mod tests {
 
     #[test]
     fn stops_with_everything_it_started() {
-        let s = start(&script("sc6", "#!/bin/sh\nsleep 30 | sleep 30\n")).unwrap();
+        let s = start(&script("sc6", "#!/bin/sh\nsleep 30 | sleep 30\n"), None).unwrap();
         let group = s.group();
         std::thread::spawn(move || {
             std::thread::sleep(Duration::from_millis(200));
@@ -224,13 +256,13 @@ mod tests {
     fn refuses_what_it_cannot_run() {
         let p = script("sc7", "echo x");
         fs::set_permissions(&p, fs::Permissions::from_mode(0o644)).unwrap();
-        assert!(matches!(start(&p), Err(Refused::NotExecutable)));
-        assert!(matches!(start(p.parent().unwrap()), Err(Refused::NotExecutable)));
-        assert!(matches!(start(&p.with_extension("gone")), Err(Refused::Missing)));
-        assert!(matches!(start(Path::new("rm")), Err(Refused::Missing)));
-        assert!(matches!(start(Path::new("")), Err(Refused::Missing)));
+        assert!(matches!(start(&p, None), Err(Refused::NotExecutable)));
+        assert!(matches!(start(p.parent().unwrap(), None), Err(Refused::NotExecutable)));
+        assert!(matches!(start(&p.with_extension("gone"), None), Err(Refused::Missing)));
+        assert!(matches!(start(Path::new("rm"), None), Err(Refused::Missing)));
+        assert!(matches!(start(Path::new(""), None), Err(Refused::Missing)));
         let p = script("sc8", "#!/no/such/interpreter\n");
-        assert!(matches!(start(&p), Err(Refused::Other(_))));
+        assert!(matches!(start(&p, None), Err(Refused::Other(_))));
     }
 
     #[test]
@@ -241,5 +273,10 @@ mod tests {
         let begun = Instant::now();
         assert_eq!(run(&["-c", "exec sleep 20"]), None);
         assert!(begun.elapsed() < Duration::from_secs(3));
+        let run = |s: &str| succeeds("/bin/sh", &["-c", s], Duration::from_millis(500));
+        assert_eq!(run("echo fine"), Ok(()));
+        assert_eq!(run("echo bad >&2; echo more >&2; exit 1"), Err("bad".into()));
+        assert!(run("exec sleep 20").is_err());
+        assert!(begun.elapsed() < Duration::from_secs(4));
     }
 }

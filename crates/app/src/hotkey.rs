@@ -53,11 +53,12 @@ pub fn still_down(key: HoldKey) -> bool {
     CGEventSource::flags_state(state).contains(codes(key).3)
 }
 
-/// How many ordinary keys have been pressed since the Mac started. The system
-/// only tells the number, not which keys.
+/// How many ordinary keys and mouse clicks there were since the Mac started. The
+/// system only tells the number, not which keys or where.
 pub fn keys_pressed() -> u32 {
     let state = CGEventSourceStateID::CombinedSessionState;
-    CGEventSource::counter_for_event_type(state, CGEventType::KeyDown)
+    let count = |kind| CGEventSource::counter_for_event_type(state, kind);
+    count(CGEventType::KeyDown).wrapping_add(count(CGEventType::LeftMouseDown))
 }
 
 pub struct Hotkey {

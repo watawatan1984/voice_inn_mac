@@ -2,7 +2,7 @@
 
 use crate::app::{self, App};
 use crate::settings::act;
-use crate::ui::{Page, Popup, Table, TextArea};
+use crate::ui::{self, Page, Popup, Table, TextArea};
 use objc2::rc::Retained;
 use objc2_app_kit::*;
 use objc2_foundation::*;
@@ -10,6 +10,7 @@ use serde_json::{json, Value};
 use std::path::Path;
 use voice_in_core::assist::Assist;
 use voice_in_core::config::{Config, HoldKey};
+use voice_in_core::raycast::{self, Failed, Import};
 
 /// What a row does is kept apart from its phrases, which are typed right in
 /// the table.
@@ -18,6 +19,7 @@ struct Row {
     saved: Value,
     kind: String,
     content: String,
+    confirm: bool,
 }
 
 pub struct AssistTab {
@@ -26,6 +28,7 @@ pub struct AssistTab {
     free: Retained<NSButton>,
     table: Table,
     detail: TextArea,
+    confirm: Retained<NSButton>,
     rows: Vec<Row>,
     /// The row whose content is in the text area.
     shown: Option<usize>,
@@ -38,6 +41,7 @@ const CONTENT: usize = 2;
 fn field(kind: &str) -> Option<&'static str> {
     match kind {
         "app" | "script" => Some("path"),
+        "link" | "raycast" => Some("link"),
         "ai" => Some("prompt"),
         _ => None,
     }
@@ -47,6 +51,8 @@ fn kind_name(cfg: &Config, kind: &str) -> String {
     cfg.t(match kind {
         "app" => "assist_app",
         "script" => "assist_script",
+        "link" => "assist_link",
+        "raycast" => "assist_raycast",
         "ai" => "assist_ai",
         _ => "assist_other",
     })
@@ -54,6 +60,16 @@ fn kind_name(cfg: &Config, kind: &str) -> String {
 
 fn cells(cfg: &Config, words: &str, row: &Row) -> Vec<String> {
     vec![words.to_string(), kind_name(cfg, &row.kind), row.content.replace('\n', " ")]
+}
+
+/// A row as it is saved, and its phrases.
+fn row(m: &Value) -> (String, Row) {
+    let kind = m["kind"].as_str().unwrap_or("").to_string();
+    let content = field(&kind).and_then(|f| m[f].as_str()).unwrap_or("").to_string();
+    let words: Vec<&str> =
+        m["words"].as_array().into_iter().flatten().filter_map(Value::as_str).collect();
+    let confirm = m["confirm"].as_bool().unwrap_or(false);
+    (words.join("、"), Row { saved: m.clone(), kind, content, confirm })
 }
 
 impl AssistTab {
@@ -73,6 +89,14 @@ impl AssistTab {
         table.on_select(act(|s, _| s.assist.selected()));
         let app = p.button(&t("assist_add_app"), act(|s, a| s.assist.choose(a, "app")));
         let script = p.button(&t("assist_add_script"), act(|s, a| s.assist.choose(a, "script")));
+        let link = p.button(
+            &t("assist_add_link"),
+            act(|s, a| s.assist.add_row(a, "link", "", "https://".into())),
+        );
+        let raycast = p.button(
+            &t("assist_add_raycast"),
+            act(|s, a| s.assist.add_row(a, "raycast", "", "raycast://".into())),
+        );
         let ai = p.button(
             &t("assist_add_ai"),
             act(|s, a| {
@@ -81,23 +105,22 @@ impl AssistTab {
             }),
         );
         let remove = p.button(&t("dict_remove"), act(|s, _| s.assist.remove()));
-        p.buttons(&[&app, &script, &ai, &remove]);
+        p.buttons(&[&app, &script, &link, &raycast, &ai, &remove]);
+        let import = p.button(&t("assist_import"), act(|s, a| s.assist.choose_import(a)));
+        p.buttons(&[&import]);
         p.caption(&t("assist_detail"));
-        let detail = p.text_area("", 70.0, true);
+        let detail = p.text_area("", 60.0, true);
+        let confirm = p.checkbox(&t("assist_confirm_row"), false);
 
         let mut rows = Vec::new();
         let mut shown = Vec::new();
         for m in cfg.settings()["assist"]["modes"].as_array().into_iter().flatten() {
-            let kind = m["kind"].as_str().unwrap_or("").to_string();
-            let content = field(&kind).and_then(|f| m[f].as_str()).unwrap_or("").to_string();
-            let words: Vec<&str> =
-                m["words"].as_array().into_iter().flatten().filter_map(Value::as_str).collect();
-            let row = Row { saved: m.clone(), kind, content };
-            shown.push(cells(cfg, &words.join("、"), &row));
+            let (words, row) = row(m);
+            shown.push(cells(cfg, &words, &row));
             rows.push(row);
         }
         table.set_rows(shown);
-        let mut tab = Self { enabled, key, free, table, detail, rows, shown: None };
+        let mut tab = Self { enabled, key, free, table, detail, confirm, rows, shown: None };
         tab.show(None);
         tab
     }
@@ -107,6 +130,10 @@ impl AssistTab {
         let row = i.and_then(|i| self.rows.get(i));
         self.detail.set(row.map_or("", |r| &r.content));
         self.detail.enable(row.is_some_and(|r| field(&r.kind).is_some()));
+        let on = row.is_some_and(|r| r.confirm);
+        self.confirm.setState(if on { NSControlStateValueOn } else { NSControlStateValueOff });
+        // What the AI writes is not something to ask about.
+        self.confirm.setEnabled(row.is_some_and(|r| field(&r.kind).is_some() && r.kind != "ai"));
         self.shown = i.filter(|_| row.is_some());
     }
 
@@ -116,6 +143,7 @@ impl AssistTab {
         let row = &mut self.rows[i];
         if field(&row.kind).is_some() {
             row.content = self.detail.value().trim().to_string();
+            row.confirm = self.confirm.state() == NSControlStateValueOn;
             self.table.set_cell(i, CONTENT, &row.content.replace('\n', " "));
         }
     }
@@ -143,7 +171,7 @@ impl AssistTab {
 
     fn add_row(&mut self, a: &App, kind: &str, words: &str, content: String) {
         self.keep();
-        let row = Row { saved: json!({}), kind: kind.to_string(), content };
+        let row = Row { saved: json!({}), kind: kind.to_string(), content, confirm: false };
         self.table.end_editing();
         let mut all = self.table.rows();
         all.push(cells(&a.cfg.borrow(), words, &row));
@@ -179,6 +207,74 @@ impl AssistTab {
         panel.beginSheetModalForWindow_completionHandler(&window, &done);
     }
 
+    /// Asks for what Raycast exported, or for a folder with Script Commands.
+    fn choose_import(&self, a: &'static App) {
+        let Some(window) = self.detail.scroll.window() else { return };
+        let panel = NSOpenPanel::openPanel(a.mtm);
+        panel.setCanChooseDirectories(true);
+        panel.setAllowsMultipleSelection(false);
+        panel.setMessage(Some(&NSString::from_str(&a.t("assist_import_help"))));
+        let chosen = panel.clone();
+        let done = block2::RcBlock::new(move |answer: NSModalResponse| {
+            if answer != NSModalResponseOK {
+                return;
+            }
+            let Some(path) = chosen.URL().and_then(|u| u.path()) else { return };
+            let path = std::path::PathBuf::from(path.to_string());
+            // Reading takes a while where the folder is on another machine.
+            std::thread::spawn(move || {
+                let found = raycast::import(&path);
+                app::later(0, move |a| a.with_settings(|s| s.assist.import(a, found)));
+            });
+        });
+        panel.beginSheetModalForWindow_completionHandler(&window, &done);
+    }
+
+    fn import(&mut self, a: &App, found: Result<Import, Failed>) {
+        let Some(window) = self.detail.scroll.window() else { return };
+        let cfg = a.cfg.borrow();
+        let text = match found {
+            Err(Failed::Nothing) => cfg.t("assist_import_none"),
+            Err(Failed::Unreadable(e)) => format!("{}\n{e}", cfg.t("assist_import_none")),
+            Ok(found) => self.take_over(&cfg, found),
+        };
+        ui::sheet(&window, &cfg.t("assist_import"), &text, &[&cfg.t("ok")], || {});
+    }
+
+    /// Adds what is new to the table, unsaved, and tells what became of it all.
+    pub fn take_over(&mut self, cfg: &Config, found: Import) -> String {
+        self.table.end_editing();
+        let mut modes = self.value()["modes"].as_array().cloned().unwrap_or_default();
+        let (before, all) = (modes.len(), found.rows.len());
+        let added = raycast::add_new(&mut modes, found.rows);
+        let mut shown = self.table.rows();
+        for m in &modes[before..] {
+            let (words, row) = row(m);
+            shown.push(cells(cfg, &words, &row));
+            self.rows.push(row);
+        }
+        self.table.set_rows(shown);
+        self.show(None);
+        if added > 0 {
+            self.table.select(before);
+            self.show(Some(before));
+        }
+        let count = |key: &str, n: usize| cfg.tr(key, &[("count", &n.to_string())]);
+        let mut lines = vec![count("assist_imported", added)];
+        if added < all {
+            lines.push(count("assist_import_same", all - added));
+        }
+        if !found.unsupported.is_empty() {
+            const MOST: usize = 15;
+            let mut names = found.unsupported.iter().take(MOST).cloned().collect::<Vec<_>>();
+            if found.unsupported.len() > MOST {
+                names.push(format!("... (+{})", found.unsupported.len() - MOST));
+            }
+            lines.push(cfg.tr("assist_import_not", &[("names", &names.join("、"))]));
+        }
+        lines.join("\n\n")
+    }
+
     pub fn value(&mut self) -> Value {
         self.keep();
         let words = self.table.rows();
@@ -200,6 +296,9 @@ impl AssistTab {
                 if let Some(f) = field(&row.kind) {
                     v["kind"] = json!(row.kind);
                     v[f] = json!(row.content);
+                    if row.confirm || v["confirm"].is_boolean() {
+                        v["confirm"] = json!(row.confirm);
+                    }
                 }
                 v
             })
@@ -256,6 +355,10 @@ impl AssistTab {
         let words = words_for(&NSString::from_str(path), "app");
         self.add_row(a, "app", &words, path.to_string());
         self.add_row(a, "script", "日報", "/Users/me/bin/nippo.sh".to_string());
+        let map = "https://www.google.com/maps/search/{argument name=\"場所\"}".to_string();
+        self.add_row(a, "link", "地図", map);
+        let clip = "raycast://extensions/raycast/clipboard-history/clipboard-history";
+        self.add_row(a, "raycast", "コピーの履歴", clip.to_string());
         let prompt = a.t("assist_example_prompt");
         self.add_row(a, "ai", &a.t("assist_example_words"), prompt);
         self.enabled.setState(NSControlStateValueOn);

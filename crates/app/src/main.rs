@@ -8,6 +8,8 @@ mod mac {
 }
 
 #[cfg(target_os = "macos")]
+mod ai_form;
+#[cfg(target_os = "macos")]
 mod app;
 #[cfg(target_os = "macos")]
 mod assist;

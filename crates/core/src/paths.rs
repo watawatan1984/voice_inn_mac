@@ -29,9 +29,26 @@ impl Paths {
         Self { config: dir.into(), state: dir.into(), data: dir.into() }
     }
 
+    /// Makes the folders, and what is in them unreadable for other users. The
+    /// Python version, or an editor, may have left the keys open to everyone.
     pub fn create(&self) {
+        use std::os::unix::fs::PermissionsExt;
+        let only_me = |p: &Path, mode: u32| {
+            if let Ok(m) = fs::metadata(p) {
+                if m.permissions().mode() & 0o077 != 0 {
+                    let _ = fs::set_permissions(p, fs::Permissions::from_mode(mode));
+                }
+            }
+        };
         for d in [&self.config, &self.state] {
             let _ = fs::create_dir_all(d);
+            // With VOICEIN_PORTABLE this is a folder that others may use too.
+            if d.file_name().is_some_and(|n| n == "voice-in") {
+                only_me(d, 0o700);
+            }
+        }
+        for f in [self.env_file(), self.settings_file(), self.history_file(), self.log_file()] {
+            only_me(&f, 0o600);
         }
     }
 
@@ -74,6 +91,18 @@ fn xdg(key: &str, fallback: &str) -> PathBuf {
     base.join("voice-in")
 }
 
+/// Keeps a file that could not be read under another name, and the ones kept
+/// before as well: the first of them may be the only good copy.
+pub fn put_aside(file: &Path) {
+    let name = |n: u32| {
+        let mut aside = file.as_os_str().to_owned();
+        aside.push(if n == 1 { ".broken".to_string() } else { format!(".broken-{n}") });
+        PathBuf::from(aside)
+    };
+    let free = (1..100).map(name).find(|p| fs::symlink_metadata(p).is_err());
+    let _ = fs::rename(file, free.unwrap_or_else(|| name(100)));
+}
+
 /// Writes through a temporary file, so a crash never leaves half a file behind.
 /// The result is readable by its owner only.
 pub fn write_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
@@ -86,13 +115,10 @@ pub fn write_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
     let mut tmp = path.clone().into_os_string();
     tmp.push(format!(".{}.tmp", std::process::id()));
     let tmp = PathBuf::from(tmp);
+    // One left behind by a crash. A new file is always a file of our own.
+    let _ = fs::remove_file(&tmp);
     let result = (|| {
-        let mut f = fs::OpenOptions::new()
-            .write(true)
-            .create(true)
-            .truncate(true)
-            .mode(0o600)
-            .open(&tmp)?;
+        let mut f = fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(&tmp)?;
         f.write_all(bytes)?;
         f.sync_all()?;
         fs::rename(&tmp, &path)
@@ -128,5 +154,37 @@ mod tests {
         assert!(fs::symlink_metadata(&link).unwrap().file_type().is_symlink());
         assert_eq!(fs::metadata(&real).unwrap().permissions().mode() & 0o777, 0o600);
         assert_eq!(fs::read_dir(&d).unwrap().count(), 2);
+    }
+
+    #[test]
+    fn nothing_put_aside_is_lost_to_the_next() {
+        let f = temp_dir("aside").join("s.json");
+        for text in ["one", "two"] {
+            fs::write(&f, text).unwrap();
+            put_aside(&f);
+        }
+        assert!(!f.exists());
+        assert_eq!(fs::read_to_string(f.with_extension("json.broken")).unwrap(), "one");
+        assert_eq!(fs::read_to_string(f.with_extension("json.broken-2")).unwrap(), "two");
+    }
+
+    #[test]
+    fn what_is_private_is_closed_to_others() {
+        let mode = |p: &Path| fs::metadata(p).unwrap().permissions().mode() & 0o777;
+        let base = temp_dir("private");
+        let p = Paths::in_dir(&base.join("voice-in"));
+        fs::create_dir_all(&p.config).unwrap();
+        for f in [p.env_file(), p.settings_file(), p.history_file(), p.log_file()] {
+            fs::write(&f, "x").unwrap();
+            fs::set_permissions(&f, fs::Permissions::from_mode(0o644)).unwrap();
+        }
+        fs::set_permissions(&p.config, fs::Permissions::from_mode(0o755)).unwrap();
+        p.create();
+        assert_eq!((mode(&p.config), mode(&p.env_file())), (0o700, 0o600));
+        assert_eq!((mode(&p.history_file()), mode(&p.log_file())), (0o600, 0o600));
+        // A folder that is not ours alone stays as it is.
+        fs::set_permissions(&base, fs::Permissions::from_mode(0o755)).unwrap();
+        Paths::in_dir(&base).create();
+        assert_eq!(mode(&base), 0o755);
     }
 }

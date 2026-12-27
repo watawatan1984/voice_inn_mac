@@ -56,15 +56,21 @@ done
 # to be given again after each build.
 id="${VOICEIN_SIGN_ID:--}"
 if [ $local = 1 ]; then
-  codesign --force --sign "$id" --identifier com.watawatan1984.voice-in.whisper "$app/Contents/MacOS/voice-in-whisper"
+  codesign --force --sign "$id" --options runtime --identifier com.watawatan1984.voice-in.whisper "$app/Contents/MacOS/voice-in-whisper"
 fi
-codesign --force --sign "$id" "$app"
+# The hardened runtime keeps other programs from putting code of theirs into
+# this one, which may use the microphone and press keys.
+codesign --force --sign "$id" --options runtime --entitlements assets/entitlements.plist "$app"
 codesign --verify --strict "$app"
 echo "できました: $app"
 
 if [ $install = 1 ]; then
+  # The old one goes only once the new one is there in full.
+  new="/Applications/.Voice In.new"
+  rm -rf "/Applications/.Voice In.new"
+  cp -R "$app" "$new"
   pkill -x voice-in || true
   rm -rf "/Applications/Voice In.app"
-  cp -R "$app" /Applications/
+  mv "$new" "/Applications/Voice In.app"
   open "/Applications/Voice In.app"
 fi

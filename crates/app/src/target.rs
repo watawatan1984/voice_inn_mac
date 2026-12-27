@@ -77,6 +77,11 @@ pub fn selected_text(pid: i32) -> Option<String> {
     Some(text.to_string())
 }
 
+/// Which state of the clipboard this is. Any change gives a new number.
+pub fn clipboard() -> isize {
+    NSPasteboard::generalPasteboard().changeCount()
+}
+
 pub fn copy(text: &str) {
     let board = NSPasteboard::generalPasteboard();
     board.clearContents();

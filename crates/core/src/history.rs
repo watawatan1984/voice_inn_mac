@@ -1,6 +1,6 @@
 //! The last 50 results, in the same `history.json` format as before.
 
-use crate::paths::write_atomic;
+use crate::paths::{put_aside, write_atomic};
 use serde_json::{json, Value};
 use std::fs;
 use std::path::Path;
@@ -48,21 +48,28 @@ impl Item {
     }
 }
 
-fn load_raw(path: &Path) -> Vec<Value> {
-    let Ok(bytes) = fs::read(path) else { return Vec::new() };
+/// `None` when there is a file but not a history in it.
+fn load_raw(path: &Path) -> Option<Vec<Value>> {
+    let bytes = match fs::read(path) {
+        Ok(b) if b.iter().all(u8::is_ascii_whitespace) => return Some(Vec::new()),
+        Ok(b) => b,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Some(Vec::new()),
+        Err(_) => return None,
+    };
     match serde_json::from_slice(&bytes) {
-        Ok(Value::Array(a)) => a,
+        Ok(Value::Array(a)) => Some(a),
         Ok(Value::Object(mut o)) => match o.remove("items") {
-            Some(Value::Array(a)) => a,
-            _ => Vec::new(),
+            Some(Value::Array(a)) => Some(a),
+            _ => None,
         },
-        _ => Vec::new(),
+        _ => None,
     }
 }
 
 pub fn load(path: &Path) -> Vec<Item> {
     let s = |v: &Value, k: &str| v[k].as_str().unwrap_or("").to_string();
     load_raw(path)
+        .unwrap_or_default()
         .iter()
         .filter(|v| v.is_object())
         .take(MAX_ITEMS)
@@ -81,7 +88,11 @@ pub fn append(path: &Path, text: &str, error: &str, provider: &str) -> std::io::
         return Ok(());
     }
     let ms = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_millis();
-    let mut items = load_raw(path);
+    let mut items = load_raw(path).unwrap_or_else(|| {
+        // Starting over must not cost what was there.
+        put_aside(path);
+        Vec::new()
+    });
     items.insert(
         0,
         json!({
@@ -156,6 +167,9 @@ mod tests {
         assert_eq!(load(&p).iter().map(|i| i.text.clone()).collect::<Vec<_>>(), ["y", "x"]);
         fs::write(&p, "{").unwrap();
         assert!(load(&p).is_empty());
+        append(&p, "z", "", "local").unwrap();
+        assert_eq!(load(&p).len(), 1);
+        assert_eq!(fs::read_to_string(d.join("h.json.broken")).unwrap(), "{");
     }
 
     #[test]

@@ -1,6 +1,7 @@
 //! Built only for tests: draws every window into a PNG file and quits.
 
 use crate::app::{self, App};
+use crate::assist_tab::AssistTab;
 use crate::menu::Command;
 use objc2_app_kit::*;
 use objc2_foundation::*;
@@ -31,19 +32,20 @@ fn step(dir: PathBuf, n: usize) {
 /// Each round first saves what the previous one put on screen.
 fn take(a: &'static App, dir: &std::path::Path, n: usize) -> bool {
     match n {
-        0..=6 => {
+        0..=7 => {
             a.with_wizard(|w| w.go(a, n));
             a.with_wizard(|w| save(&w.win.window, dir, &format!("wizard-{n}")));
         }
-        7..=12 => a.with_settings(|s| {
-            s.select_tab(n - 7);
-            if n == 11 {
+        8..=14 => a.with_settings(|s| {
+            s.select_tab(n - 8);
+            if n == 13 {
                 s.assist.example(a);
+                import(&mut s.assist, a, dir);
             }
-            save(&s.win.window, dir, &format!("settings-{}", n - 7));
+            save(&s.win.window, dir, &format!("settings-{}", n - 8));
         }),
-        13 => a.with_history(|h| save(&h.win.window, dir, "history")),
-        14 => a.with_permissions(|p| save(&p.win.window, dir, "permissions")),
+        15 => a.with_history(|h| save(&h.win.window, dir, "history")),
+        16 => a.with_permissions(|p| save(&p.win.window, dir, "permissions")),
         _ => return false,
     }
     true
@@ -63,4 +65,13 @@ fn save(w: &NSWindow, dir: &std::path::Path, name: &str) {
     if let Some(png) = png {
         let _ = std::fs::write(dir.join(format!("{name}.png")), png.to_vec());
     }
+}
+
+/// Takes over a file from Raycast and writes down what the user would be told,
+/// and what would be saved.
+fn import(tab: &mut AssistTab, a: &App, dir: &std::path::Path) {
+    let Some(file) = std::env::var_os("VOICEIN_SNAPSHOT_IMPORT") else { return };
+    let Ok(found) = voice_in_core::raycast::import(file.as_ref()) else { return };
+    let told = tab.take_over(&a.cfg.borrow(), found);
+    let _ = std::fs::write(dir.join("import.txt"), format!("{told}\n{}\n", tab.value()));
 }

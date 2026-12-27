@@ -39,13 +39,15 @@ func text(of bundle: String) -> String {
 
 // Prints when the key changed. An event sent just before a program ends can get
 // lost on its way to the system, so this stays until the system knows about it.
+// A key that went down counts from the first try: the app may have seen that one.
 func press(_ code: CGKeyCode, _ down: Bool) {
+    let first = ms()
     for _ in 1...5 {
         let sent = ms()
         key(code, down)
         while ms() < sent + 1000 {
             let general = CGEventFlags(rawValue: masks[code]! & 0xffff0000)
-            if CGEventSource.flagsState(.combinedSessionState).contains(general) == down { print(sent); return }
+            if CGEventSource.flagsState(.combinedSessionState).contains(general) == down { print(down ? first : sent); return }
             usleep(1000)
         }
         FileHandle.standardError.write("the system did not take the key; sending it again\n".data(using: .utf8)!)
@@ -77,6 +79,23 @@ func choose(_ pid: pid_t, _ text: String) {
         }
     }
     fail("the menu did not open")
+}
+
+// Everything in the app's windows: the element, what it is, and its text
+func parts(_ pid: pid_t) -> [(AXUIElement, String, String)] {
+    var found: [(AXUIElement, String, String)] = []
+    func get(_ e: AXUIElement, _ a: String) -> CFTypeRef? {
+        var v: CFTypeRef?
+        return AXUIElementCopyAttributeValue(e, a as CFString, &v) == .success ? v : nil
+    }
+    func walk(_ e: AXUIElement, _ depth: Int) {
+        let role = get(e, kAXRoleAttribute) as? String ?? ""
+        let text = [kAXTitleAttribute, kAXValueAttribute].compactMap { get(e, $0) as? String }.first { !$0.isEmpty }
+        found.append((e, role, text ?? ""))
+        if depth > 0 { for c in get(e, kAXChildrenAttribute) as? [AXUIElement] ?? [] { walk(c, depth - 1) } }
+    }
+    for w in get(AXUIElementCreateApplication(pid), kAXWindowsAttribute) as? [AXUIElement] ?? [] { walk(w, 8) }
+    return found
 }
 
 let a = CommandLine.arguments
@@ -112,6 +131,21 @@ case "command":  // KEYCODE, with Command
         e.flags = CGEventFlags(rawValue: masks[54]!)
         e.post(tap: .cghidEventTap)
         usleep(50_000)
+    }
+case "press":  // PID TITLE: a button in one of the app's windows
+    guard let b = parts(pid_t(a[2])!).first(where: { $0.1 == kAXButtonRole && $0.2 == a[3] }) else {
+        fail("no such button: \(parts(pid_t(a[2])!).filter { $0.1 == kAXButtonRole }.map { $0.2 })")
+    }
+    AXUIElementPerformAction(b.0, kAXPressAction as CFString)
+case "words":  // PID: all the text in the app's windows
+    for p in parts(pid_t(a[2])!) where !p.2.isEmpty { print(p.2) }
+case "titles":  // PID: of its windows
+    var v: CFTypeRef?
+    AXUIElementCopyAttributeValue(AXUIElementCreateApplication(pid_t(a[2])!), kAXWindowsAttribute as CFString, &v)
+    for w in v as? [AXUIElement] ?? [] {
+        var t: CFTypeRef?
+        AXUIElementCopyAttributeValue(w, kAXTitleAttribute as CFString, &t)
+        print(t as? String ?? "")
     }
 case "front": print(NSWorkspace.shared.frontmostApplication?.bundleIdentifier ?? "-")
 case "text": print(text(of: a[2]))
@@ -151,6 +185,14 @@ case "drag":  // X Y DX DY, from the top left of the screen
     mouse(.leftMouseDown, CGPoint(x: x, y: y))
     for i in 1...10 { mouse(.leftMouseDragged, CGPoint(x: x + dx * Double(i) / 10, y: y + dy * Double(i) / 10)) }
     mouse(.leftMouseUp, CGPoint(x: x + dx, y: y + dy))
+case "click":  // where the pointer is, with Command
+    let p = CGEvent(source: nil)!.location
+    for t in [CGEventType.leftMouseDown, .leftMouseUp] {
+        let e = CGEvent(mouseEventSource: CGEventSource(stateID: .hidSystemState), mouseType: t, mouseCursorPosition: p, mouseButton: .left)!
+        e.flags = CGEventFlags(rawValue: masks[54]!)
+        e.post(tap: .cghidEventTap)
+        usleep(50_000)
+    }
 case "level":  // SECONDS: how loud the default input is
     let engine = AVAudioEngine()
     let input = engine.inputNode

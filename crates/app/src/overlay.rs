@@ -11,7 +11,7 @@ use objc2_quartz_core::{
     kCAMediaTimingFunctionEaseInEaseOut, CABasicAnimation, CAMediaTiming, CAMediaTimingFunction,
 };
 use std::cell::Cell;
-use voice_in_core::config::Provider;
+use voice_in_core::config::{Ai, Speech};
 use voice_in_core::session::Status;
 
 const SIZE: f64 = 60.0;
@@ -26,20 +26,24 @@ struct Look {
     border: u32,
 }
 
-fn look(status: Status, provider: Provider, assist: bool) -> Look {
+/// Who is at work, as the colour of the ring: the AI that polishes, or else
+/// whoever recognizes speech. Grey means that nothing leaves this Mac.
+pub fn color_of(speech: Speech, ai: Option<Ai>) -> u32 {
+    match (ai, speech) {
+        (Some(Ai::Gemini), _) => 0x4285f4,
+        (Some(Ai::OpenRouter), _) => 0x14b8a6,
+        (Some(Ai::Nvidia), _) => 0x76b900,
+        (None, Speech::Groq) => 0xf55036,
+        (None, Speech::Local) => 0x888888,
+    }
+}
+
+fn look(status: Status, ring: u32, assist: bool) -> Look {
     let l = |emoji, top, bottom, border| Look { emoji, top, bottom, border, alpha: 0.94 };
     match status {
-        Status::Idle => Look {
-            emoji: "🎤",
-            top: 0x3c3c3c,
-            bottom: 0x282828,
-            alpha: 0.86,
-            border: match provider {
-                Provider::Gemini => 0x4285f4,
-                Provider::Groq => 0xf55036,
-                Provider::Local => 0x888888,
-            },
-        },
+        Status::Idle => {
+            Look { emoji: "🎤", top: 0x3c3c3c, bottom: 0x282828, alpha: 0.86, border: ring }
+        }
         Status::Recording if assist => l("✨", 0x7c3aed, 0x5b21b6, 0xa78bfa),
         Status::Recording => l("🎙️", 0xdc143c, 0xb40a28, 0xff6b6b),
         Status::Processing => l("⏳", 0xffc107, 0xe6aa00, 0xffd93d),
@@ -50,7 +54,7 @@ fn look(status: Status, provider: Provider, assist: bool) -> Look {
 
 pub struct ViewState {
     status: Cell<Status>,
-    provider: Cell<Provider>,
+    ring: Cell<u32>,
     /// Whether a recording is a request in assist mode.
     assist: Cell<bool>,
     /// Pointer position inside the button while it is being dragged.
@@ -68,7 +72,7 @@ define_class!(
         #[unsafe(method(drawRect:))]
         fn draw(&self, _: NSRect) {
             let s = self.ivars();
-            let l = look(s.status.get(), s.provider.get(), s.assist.get());
+            let l = look(s.status.get(), s.ring.get(), s.assist.get());
             draw_button(&l, self.bounds());
         }
 
@@ -193,17 +197,12 @@ pub fn floating_panel(mtm: MainThreadMarker, frame: NSRect) -> Retained<NSPanel>
 }
 
 impl Overlay {
-    pub fn new(
-        mtm: MainThreadMarker,
-        provider: Provider,
-        pos: Option<(f64, f64)>,
-        tip: &str,
-    ) -> Self {
+    pub fn new(mtm: MainThreadMarker, ring: u32, pos: Option<(f64, f64)>, tip: &str) -> Self {
         let panel = floating_panel(mtm, rect(0.0, 0.0, SIZE, SIZE));
         panel.setHasShadow(false);
         let view = OverlayView::alloc(mtm).set_ivars(ViewState {
             status: Cell::new(Status::Idle),
-            provider: Cell::new(provider),
+            ring: Cell::new(ring),
             assist: Cell::new(false),
             grab: Cell::new(None),
         });
@@ -286,8 +285,8 @@ impl Overlay {
         }
     }
 
-    pub fn set_provider(&self, p: Provider) {
-        self.view.ivars().provider.set(p);
+    pub fn set_ring(&self, color: u32) {
+        self.view.ivars().ring.set(color);
         self.view.setNeedsDisplay(true);
     }
 

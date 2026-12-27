@@ -1,6 +1,8 @@
 #!/bin/bash
 # Measures the original (Python) and this version on the same machine, against
 # the same test server, with the same settings. Writes numbers, judges nothing.
+# The original has Gemini do everything in one request; this version asks Groq
+# for the words and then Gemini for the polishing.
 . "$(dirname "$0")/../mac/lib.sh"
 ORIGINAL=0f1f0e5
 O="$T/original"; PIPE="$T/keys"; mkdir -p "$O"; git archive $ORIGINAL | tar x -C "$O"
@@ -16,7 +18,7 @@ PY="$T/venv/bin/python"; "$PY" --version
 build_probe; audio_loopback; start_mock; mkfifo "$PIPE"
 grant_all
 sw_vers -productVersion; sysctl -n machdep.cpu.brand_string hw.memsize
-export AI_PROVIDER=gemini GEMINI_API_KEY=test GEMINI_MODEL=gemini-3.6-flash GOOGLE_GEMINI_BASE_URL=http://127.0.0.1:8765 KEY_PIPE="$PIPE"
+export AI_PROVIDER=gemini GEMINI_API_KEY=test GEMINI_MODEL=gemini-3.6-flash GOOGLE_GEMINI_BASE_URL=http://127.0.0.1:8765 GROQ_API_KEY=test GROQ_BASE_URL=http://127.0.0.1:8765 KEY_PIPE="$PIPE"
 
 # settings FOLDER CONTEXT: the same for both
 settings() {

@@ -21,7 +21,7 @@ impl Download {
     /// What to show under the button.
     pub fn text(&self, cfg: &Config) -> String {
         let t = self.text.borrow();
-        if t.is_empty() && cfg.paths.models_dir().join(cfg.local_model().file).is_file() {
+        if t.is_empty() && cfg.local_model_file().is_file() {
             return cfg.t("setup_download_success");
         }
         t.clone()
@@ -47,6 +47,7 @@ impl Download {
             .arg("download")
             .arg(model.url())
             .arg(&file)
+            .arg(model.sha256)
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())

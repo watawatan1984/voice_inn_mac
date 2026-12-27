@@ -117,8 +117,14 @@
     "free_ai": true,
     "modes": []
   },
+  "speech": {
+    "provider": null
+  },
+  "polish": {
+    "provider": null,
+    "allow_data_collection": false
+  },
   "groq": {
-    "whisper_model": "whisper-large-v3",
-    "refine_model": "openai/gpt-oss-120b"
+    "whisper_model": "whisper-large-v3"
   }
 }
