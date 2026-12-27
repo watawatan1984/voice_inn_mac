@@ -96,36 +96,20 @@ case "wait-clip":  // COUNT SECONDS: prints the time the clipboard changed
         usleep(1000)
     }
     fail("the clipboard did not change")
-case "loopback":  // until killed: what the Mac plays becomes the default input
-    func sys(_ what: String, _ r: OSStatus) { if r != noErr { fail("\(what): \(r)") } }
+case "use-device":  // UID: makes it the default for playing and recording
+    let system = AudioObjectID(kAudioObjectSystemObject)
     func address(_ s: AudioObjectPropertySelector) -> AudioObjectPropertyAddress {
         AudioObjectPropertyAddress(mSelector: s, mScope: kAudioObjectPropertyScopeGlobal, mElement: kAudioObjectPropertyElementMain)
     }
-    let system = AudioObjectID(kAudioObjectSystemObject)
-    var output = AudioObjectID(0), size = UInt32(4), at = address(kAudioHardwarePropertyDefaultOutputDevice)
-    sys("output", AudioObjectGetPropertyData(system, &at, 0, nil, &size, &output))
-    var uid: Unmanaged<CFString>?
-    size = UInt32(MemoryLayout<CFString?>.size); at = address(kAudioDevicePropertyDeviceUID)
-    sys("uid", AudioObjectGetPropertyData(output, &at, 0, nil, &size, &uid))
-    let device = uid!.takeRetainedValue() as String
-    let tap = CATapDescription(stereoGlobalTapButExcludeProcesses: [])
-    tap.uuid = UUID(); tap.isPrivate = false; tap.name = "Loopback"
-    var tapID = AudioObjectID(0)
-    sys("tap", AudioHardwareCreateProcessTap(tap, &tapID))
-    let description: [String: Any] = [
-        kAudioAggregateDeviceNameKey: "Loopback", kAudioAggregateDeviceUIDKey: "test.loopback",
-        kAudioAggregateDeviceIsPrivateKey: false, kAudioAggregateDeviceMainSubDeviceKey: device,
-        kAudioAggregateDeviceTapAutoStartKey: true,
-        kAudioAggregateDeviceSubDeviceListKey: [[kAudioSubDeviceUIDKey: device]],
-        kAudioAggregateDeviceTapListKey: [[kAudioSubTapUIDKey: tap.uuid.uuidString, kAudioSubTapDriftCompensationKey: true]],
-    ]
-    var made = AudioObjectID(0)
-    sys("device", AudioHardwareCreateAggregateDevice(description as CFDictionary, &made))
-    Thread.sleep(forTimeInterval: 1)
-    at = address(kAudioHardwarePropertyDefaultInputDevice)
-    sys("default input", AudioObjectSetPropertyData(system, &at, 0, nil, 4, &made))
-    print("loopback ready"); fflush(stdout)
-    while true { sleep(1000) }
+    var device = AudioObjectID(0), size = UInt32(4), at = address(kAudioHardwarePropertyTranslateUIDToDevice)
+    var uid = a[2] as CFString
+    AudioObjectGetPropertyData(system, &at, UInt32(MemoryLayout<CFString>.size), &uid, &size, &device)
+    if device == 0 { fail("no such sound device") }
+    for s in [kAudioHardwarePropertyDefaultInputDevice, kAudioHardwarePropertyDefaultOutputDevice] {
+        at = address(s)
+        let r = AudioObjectSetPropertyData(system, &at, 0, nil, 4, &device)
+        if r != noErr { fail("cannot use it: \(r)") }
+    }
 case "ms": print(ms())
 default: fail("?")
 }

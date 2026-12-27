@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>CFBundleExecutable</key><string>loopback</string>
+  <key>CFBundleIdentifier</key><string>com.watawatan1984.voice-in.test-loopback</string>
+  <key>CFBundleInfoDictionaryVersion</key><string>6.0</string>
+  <key>CFBundleName</key><string>loopback</string>
+  <key>CFBundlePackageType</key><string>BNDL</string>
+  <key>CFBundleVersion</key><string>1</string>
+  <key>CFPlugInFactories</key>
+  <dict><key>5E9B7A56-2C2B-4B52-9E0B-0A6C6D1D7E11</key><string>LoopbackCreate</string></dict>
+  <key>CFPlugInTypes</key>
+  <dict>
+    <key>443ABAB8-E7B3-491A-B985-BEB9187030DB</key>
+    <array><string>5E9B7A56-2C2B-4B52-9E0B-0A6C6D1D7E11</string></array>
+  </dict>
+</dict>
+</plist>

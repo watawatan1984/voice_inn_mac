@@ -16,15 +16,17 @@ check() { if eval "$2"; then ok "$1"; else bad "$1 [$2]"; fi; }
 
 build_probe() { swiftc -O tests/mac/probe.swift -o "$P" 2>&1 | grep -A3 error; "$P" ms >/dev/null || exit 1; }
 
-# The runner has a virtual sound device that swallows what is played. A tap on
-# the system's sound, offered as a microphone, closes the loop.
+# The runner's sound device swallows what is played. This installs one whose
+# output comes back as its input, so that a spoken sentence reaches the app
+# through a real microphone stream.
 audio_loopback() {
-  osascript -e 'set volume output volume 100' -e 'set volume input volume 100'
+  local d="$T/loopback.driver"
+  mkdir -p "$d/Contents/MacOS"; cp tests/mac/loopback/Info.plist "$d/Contents/"
+  clang -O2 -bundle -o "$d/Contents/MacOS/loopback" tests/mac/loopback/loopback.c -framework CoreAudio -framework CoreFoundation || exit 1
+  codesign --force --sign - "$d"
+  sudo cp -R "$d" /Library/Audio/Plug-Ins/HAL/; sudo killall coreaudiod
+  for _ in 1 2 3 4 5 6 7 8 9 10; do sleep 1; "$P" use-device VoiceInTestLoopback 2>/dev/null && break; done
   say -v Kyoko -o "$T/voice.aiff" "えーっと、パイソンでスクリプトを書いて、ギットハブにプッシュしてください。"
-  tcc "INSERT OR REPLACE INTO access (service,client,client_type,auth_value,auth_reason,auth_version,indirect_object_identifier_type,indirect_object_identifier,flags) SELECT 'kTCCServiceAudioCapture',client,client_type,2,4,1,0,'UNUSED',0 FROM access WHERE service='kTCCServiceMicrophone' OR client='/bin/bash';"
-  grant kTCCServiceAudioCapture; sudo killall tccd; sleep 1
-  "$P" loopback & LOOP=$!
-  sleep 3
   afplay "$T/voice.aiff" & "$P" level 3; wait $!
 }
 

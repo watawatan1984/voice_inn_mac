@@ -85,5 +85,5 @@ check "all 25 went through ($(($(requests) - N)))" '[ $(($(requests) - N)) = 25 
 
 echo "== Log"; applog | tail -40
 check "no key and no spoken text in the log" '! applog | grep -q "貼り付けテスト\|GEMINI_API_KEY"'
-stop_app; kill $MOCK $LOOP
+stop_app; kill $MOCK
 echo "$PASS passed, $FAIL failed"; [ $FAIL = 0 ]

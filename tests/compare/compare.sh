@@ -78,4 +78,4 @@ echo "old: packages $(du -sm "$T/venv/lib" | cut -f1), its code $(du -sm "$O/src
 echo "new: $(du -sm "$APP" | cut -f1)"; ls -l "$APP/Contents/MacOS"
 "$PY" -c 'import sys; print("python at", sys.base_prefix)' | tee /dev/stderr | awk '{print $NF}' | xargs du -smL | head -1
 grep -i -E 'error|warn' "$T/old.log" | sort | uniq -c | head
-kill $MOCK $LOOP
+kill $MOCK
