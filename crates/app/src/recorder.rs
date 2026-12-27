@@ -20,7 +20,7 @@ pub struct Input {
 
 enum Cmd {
     Start(Input, u32),
-    Stop(Sender<Recording>),
+    Stop(Box<dyn FnOnce(Recording) + Send>),
     MeterOn(Input),
     MeterOff,
 }
@@ -58,13 +58,13 @@ impl Recorder {
                                 }
                             };
                         }
-                        Cmd::Stop(reply) => {
+                        Cmd::Stop(done) => {
                             let r = recording.take().and_then(|(stream, capture)| {
                                 drop(stream);
                                 let c = lock(&capture).take();
                                 c.map(Capture::finish)
                             });
-                            let _ = reply.send(r.unwrap_or_default());
+                            done(r.unwrap_or_default());
                         }
                         Cmd::MeterOn(input) => {
                             meter = open_meter(&input, &meter_level)
@@ -87,12 +87,10 @@ impl Recorder {
         let _ = self.tx.send(Cmd::Start(input, max_seconds));
     }
 
-    /// Ends the recording and hands it over. Empty if none was running.
-    pub fn stop(&self) -> Recording {
-        let (tx, rx) = channel();
-        let _ = self.tx.send(Cmd::Stop(tx));
-        // A wedged audio driver must not freeze the app.
-        rx.recv_timeout(Duration::from_secs(5)).unwrap_or_default()
+    /// Ends the recording and hands it to `done` on the audio thread. Empty if
+    /// none was running.
+    pub fn stop(&self, done: impl FnOnce(Recording) + Send + 'static) {
+        let _ = self.tx.send(Cmd::Stop(Box::new(done)));
     }
 
     pub fn meter_on(&self, input: Input) {

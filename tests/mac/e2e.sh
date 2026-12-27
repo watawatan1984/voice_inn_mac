@@ -10,7 +10,7 @@ echo "== Gemini"
 start_app gemini; editor
 check "the app does not take the focus" '[ "$("$P" front)" = $TE ]'
 speak 3
-AT=$("$P" wait-text $TE 貼り付けテスト1番 8) && ok "text pasted into TextEdit" || bad "text pasted into TextEdit"
+AT=$("$P" wait-text $TE 貼り付けテスト1番 8) && ok "text pasted into TextEdit" || { bad "text pasted into TextEdit"; screencapture -x "$T/first.png" && show "$T/first.png"; applog; }
 echo "release to text: $((AT - UP)) ms"; cat "$T/mock/log"
 read -r _ path secs level _ <<<"$(tail -1 "$T/mock/log")"
 check "about 3 s of audio arrived" 'python3 -c "import sys; sys.exit(not 2.4 < $secs < 3.4)"'

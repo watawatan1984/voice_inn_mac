@@ -28,17 +28,23 @@ pub struct Transcript {
 pub enum Timer {
     /// The longest allowed recording is over.
     MaxLength,
+    /// The microphone should have handed over the recording long ago.
+    Stuck,
     /// The green or red state has been shown long enough.
     Reset,
 }
 
 pub const RESULT_SHOWN_MS: u64 = 1000;
+pub const HANDOVER_MS: u64 = 5000;
 
 pub trait Host {
     /// Starts capturing. Failure may also arrive later through
     /// [`Session::recording_failed`].
     fn start_recording(&mut self);
-    fn stop_recording(&mut self) -> Recording;
+    /// Ends the recording without waiting for it, because a sound driver (or
+    /// the system's question about the microphone) can take its time. The
+    /// recording goes to [`Session::recorded`] with the same number.
+    fn stop_recording(&mut self, take: u64);
     fn silence_rule(&self) -> SilenceRule;
     fn max_record_ms(&self) -> u64;
     /// Starts the engine in the background; the answer goes to
@@ -48,6 +54,8 @@ pub trait Host {
     fn discard(&mut self, recording: &Recording);
     fn deliver(&mut self, transcript: &Transcript);
     fn failed(&mut self, message: &str);
+    /// The message for a microphone that does not answer.
+    fn stuck_message(&self) -> String;
     fn show(&mut self, status: Status);
     fn schedule(&mut self, after_ms: u64, timer: Timer, generation: u64);
 }
@@ -56,6 +64,8 @@ pub struct Session {
     status: Status,
     /// Goes up with every state change that makes older timers and answers stale.
     generation: u64,
+    /// The key is up, and the recording is on its way.
+    stopping: bool,
 }
 
 impl Default for Session {
@@ -66,7 +76,7 @@ impl Default for Session {
 
 impl Session {
     pub const fn new() -> Self {
-        Self { status: Status::Idle, generation: 0 }
+        Self { status: Status::Idle, generation: 0, stopping: false }
     }
 
     pub fn status(&self) -> Status {
@@ -76,6 +86,7 @@ impl Session {
     fn enter(&mut self, host: &mut dyn Host, status: Status) {
         self.status = status;
         self.generation += 1;
+        self.stopping = false;
         host.show(status);
     }
 
@@ -89,10 +100,18 @@ impl Session {
     }
 
     pub fn release(&mut self, host: &mut dyn Host) {
-        if self.status != Status::Recording {
+        if self.status != Status::Recording || self.stopping {
             return;
         }
-        let recording = host.stop_recording();
+        self.stopping = true;
+        host.stop_recording(self.generation);
+        host.schedule(HANDOVER_MS, Timer::Stuck, self.generation);
+    }
+
+    pub fn recorded(&mut self, host: &mut dyn Host, take: u64, recording: Recording) {
+        if !self.stopping || take != self.generation {
+            return;
+        }
         if recording.is_silence(&host.silence_rule()) {
             host.discard(&recording);
             self.enter(host, Status::Idle);
@@ -106,8 +125,10 @@ impl Session {
         if self.status != Status::Recording {
             return;
         }
-        let recording = host.stop_recording();
-        host.discard(&recording);
+        if !self.stopping {
+            host.stop_recording(self.generation);
+        }
+        host.discard(&Recording::default());
         host.failed(message);
         self.end(host, Status::Error);
     }
@@ -134,6 +155,10 @@ impl Session {
         }
         match timer {
             Timer::MaxLength => self.release(host),
+            Timer::Stuck => {
+                let message = host.stuck_message();
+                self.recording_failed(host, &message);
+            }
             Timer::Reset => self.enter(host, Status::Idle),
         }
     }
@@ -154,6 +179,7 @@ mod tests {
         log: Vec<String>,
         timers: Vec<(Timer, u64)>,
         job: u64,
+        take: u64,
         quiet: bool,
     }
 
@@ -161,10 +187,9 @@ mod tests {
         fn start_recording(&mut self) {
             self.log.push("start".into());
         }
-        fn stop_recording(&mut self) -> Recording {
+        fn stop_recording(&mut self, take: u64) {
             self.log.push("stop".into());
-            let peak = if self.quiet { 0.001 } else { 0.5 };
-            Recording { pcm: vec![1; 16_000], stats: Stats { peak, rms: peak / 2.0, seconds: 1.0 } }
+            self.take = take;
         }
         fn silence_rule(&self) -> SilenceRule {
             SilenceRule { energy: 0.005, peak: 0.02, min_seconds: 0.2 }
@@ -185,6 +210,9 @@ mod tests {
         fn failed(&mut self, m: &str) {
             self.log.push(format!("failed {m}"));
         }
+        fn stuck_message(&self) -> String {
+            "stuck".into()
+        }
         fn show(&mut self, s: Status) {
             self.log.push(format!("{s:?}"));
         }
@@ -194,9 +222,25 @@ mod tests {
     }
 
     impl Fake {
-        fn take(&mut self) -> String {
+        fn log(&mut self) -> String {
             std::mem::take(&mut self.log).join(",")
         }
+    }
+
+    /// Lets the key go and has the microphone answer at once.
+    fn release(s: &mut Session, h: &mut Fake) {
+        let before = h.take;
+        s.release(h);
+        if h.take != before {
+            hand_over(s, h);
+        }
+    }
+
+    fn hand_over(s: &mut Session, h: &mut Fake) {
+        let peak = if h.quiet { 0.001 } else { 0.5 };
+        let stats = Stats { peak, rms: peak / 2.0, seconds: 1.0 };
+        let take = h.take;
+        s.recorded(h, take, Recording { pcm: vec![1; 16_000], stats });
     }
 
     fn text(s: &str) -> Result<Transcript, String> {
@@ -208,25 +252,25 @@ mod tests {
         let (mut s, mut h) = (Session::new(), Fake::default());
         s.press(&mut h);
         s.press(&mut h); // key repeat
-        s.release(&mut h);
-        assert_eq!(h.take(), "start,Recording,stop,Processing,transcribe");
+        release(&mut s, &mut h);
+        assert_eq!(h.log(), "start,Recording,stop,Processing,transcribe");
         s.press(&mut h); // busy
-        s.release(&mut h);
-        assert_eq!(h.take(), "");
+        release(&mut s, &mut h);
+        assert_eq!(h.log(), "");
         let job = h.job;
         s.finished(&mut h, job, text("こんにちは"));
-        assert_eq!(h.take(), "deliver こんにちは,Success");
+        assert_eq!(h.log(), "deliver こんにちは,Success");
         let (t, g) = *h.timers.last().unwrap();
         s.timer(&mut h, t, g);
-        assert_eq!((h.take().as_str(), s.status()), ("Idle", Status::Idle));
+        assert_eq!((h.log().as_str(), s.status()), ("Idle", Status::Idle));
     }
 
     #[test]
     fn silence_is_dropped() {
         let (mut s, mut h) = (Session::new(), Fake { quiet: true, ..Default::default() });
         s.press(&mut h);
-        s.release(&mut h);
-        assert_eq!(h.take(), "start,Recording,stop,discard,Idle");
+        release(&mut s, &mut h);
+        assert_eq!(h.log(), "start,Recording,stop,discard,Idle");
     }
 
     #[test]
@@ -235,8 +279,9 @@ mod tests {
         s.press(&mut h);
         let (t, g) = h.timers[0];
         s.timer(&mut h, t, g);
-        s.release(&mut h); // the key comes up afterwards
-        assert_eq!(h.take(), "start,Recording,stop,Processing,transcribe");
+        hand_over(&mut s, &mut h);
+        release(&mut s, &mut h); // the key comes up afterwards
+        assert_eq!(h.log(), "start,Recording,stop,Processing,transcribe");
     }
 
     #[test]
@@ -244,13 +289,13 @@ mod tests {
         let (mut s, mut h) = (Session::new(), Fake::default());
         s.press(&mut h);
         s.recording_failed(&mut h, "no mic");
-        s.release(&mut h);
-        assert_eq!(h.take(), "start,Recording,stop,discard,failed no mic,Error");
+        release(&mut s, &mut h);
+        assert_eq!(h.log(), "start,Recording,stop,discard,failed no mic,Error");
         s.press(&mut h);
-        s.release(&mut h);
+        release(&mut s, &mut h);
         let job = h.job;
         s.finished(&mut h, job, Err("no key".into()));
-        assert!(h.take().ends_with("failed no key,Error"));
+        assert!(h.log().ends_with("failed no key,Error"));
         assert_eq!(s.status(), Status::Error);
     }
 
@@ -258,7 +303,7 @@ mod tests {
     fn a_new_recording_can_start_while_the_result_shows() {
         let (mut s, mut h) = (Session::new(), Fake::default());
         s.press(&mut h);
-        s.release(&mut h);
+        release(&mut s, &mut h);
         let job = h.job;
         s.finished(&mut h, job, text("a"));
         let (old, g) = *h.timers.last().unwrap();
@@ -266,9 +311,35 @@ mod tests {
         s.press(&mut h);
         s.timer(&mut h, old, g); // the earlier reset must not end this one
         assert_eq!(s.status(), Status::Recording);
-        s.release(&mut h);
-        h.take();
+        release(&mut s, &mut h);
+        h.log();
         s.finished(&mut h, old_job, text("late"));
-        assert_eq!((h.take().as_str(), s.status()), ("", Status::Processing));
+        assert_eq!((h.log().as_str(), s.status()), ("", Status::Processing));
+    }
+
+    #[test]
+    fn a_microphone_that_never_answers_is_given_up() {
+        let (mut s, mut h) = (Session::new(), Fake::default());
+        s.press(&mut h);
+        s.release(&mut h);
+        s.press(&mut h); // still waiting for the first one
+        let (t, g) = *h.timers.last().unwrap();
+        assert_eq!(t, Timer::Stuck);
+        s.timer(&mut h, t, g);
+        assert_eq!(h.log(), "start,Recording,stop,discard,failed stuck,Error");
+        let late = h.take;
+        s.press(&mut h);
+        s.recorded(&mut h, late, Recording::default()); // belongs to the first one
+        assert_eq!(s.status(), Status::Recording);
+    }
+
+    #[test]
+    fn an_answer_in_time_stops_the_clock() {
+        let (mut s, mut h) = (Session::new(), Fake::default());
+        s.press(&mut h);
+        release(&mut s, &mut h);
+        let (t, g) = *h.timers.last().unwrap();
+        s.timer(&mut h, t, g);
+        assert_eq!(s.status(), Status::Processing);
     }
 }

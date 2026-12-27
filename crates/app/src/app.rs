@@ -442,9 +442,11 @@ impl Host for Bridge<'_> {
         *a.engine.borrow_mut() = Some(std::thread::spawn(move || plain.prepare(&http)));
     }
 
-    fn stop_recording(&mut self) -> Recording {
+    fn stop_recording(&mut self, take: u64) {
         drop(self.0.guard.take());
-        self.0.recorder.stop()
+        self.0.recorder.stop(move |r| {
+            later(0, move |a| a.session.borrow_mut().recorded(&mut Bridge(a), take, r));
+        });
     }
 
     fn silence_rule(&self) -> SilenceRule {
@@ -537,6 +539,10 @@ impl Host for Bridge<'_> {
             a.tell(note, 5000);
         }
         remember(a, text, String::new());
+    }
+
+    fn stuck_message(&self) -> String {
+        self.0.t("rec_stuck")
     }
 
     fn failed(&mut self, message: &str) {
