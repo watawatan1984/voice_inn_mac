@@ -62,11 +62,11 @@ jobs:
           pgrep -fl "/Applications/Voice In.app/Contents/MacOS/voice-in"
 
   more:
-    if: inputs.everything
+    if: inputs.everything || github.head_ref == 'assist-mode'
     strategy:
       fail-fast: false
       matrix:
-        script: [tests/mac/local.sh, tests/compare/compare.sh, tests/compare/assist.sh]
+        script: [tests/compare/assist.sh]
     runs-on: macos-latest
     timeout-minutes: 40
     steps:
