@@ -512,7 +512,9 @@ impl Host for Bridge<'_> {
     fn discard(&mut self, recording: &Recording) {
         let a = self.0;
         let s = recording.stats;
-        info!("dropped as silence: {:.2} s, peak {:.3}, level {:.4}", s.seconds, s.peak, s.rms);
+        if s.seconds > 0.0 {
+            info!("dropped as silence: {:.2} s, peak {:.3}, level {:.4}", s.seconds, s.peak, s.rms);
+        }
         if let Some(e) = a.engine.take() {
             // Dropping the prepared engine ends it, off the main thread.
             std::thread::spawn(move || drop(e.join()));
@@ -552,6 +554,8 @@ impl Host for Bridge<'_> {
         a.tell(message, 5000);
         if a.status.get() == Status::Processing {
             remember(a, String::new(), message.to_string());
+        } else {
+            warning!("no recording: {message}");
         }
     }
 

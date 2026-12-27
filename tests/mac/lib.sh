@@ -50,7 +50,11 @@ grant_all() {
 allow_mic() {
   [ "$(sw_vers -productVersion | cut -d. -f1)" -ge 27 ] || return 0
   "$P" down 58 >/dev/null; sleep 2.5; "$P" up 58 >/dev/null
-  "$P" drag 571 355 0 0; sleep 6
+  for _ in 1 2 3 4 5 6 7 8; do
+    "$P" drag 571 355 0 0; sleep 2
+    applog | grep -q "recording at" && break
+  done
+  sleep 6
   screencapture -x "$T/allowed.png" && show "$T/allowed.png"
 }
 revoke() { tcc "DELETE FROM access WHERE service='$1' AND client='$ID';"; }
