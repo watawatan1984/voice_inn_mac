@@ -37,7 +37,7 @@ round() { # SECONDS: one recording; adds the time from letting go to the text on
   local c a b p; c=$("$P" clip-count)
   "$P" down "${KEY:-58}" >/dev/null; afplay "$T/voice.aiff" & p=$!; sleep "$1"
   [ -z "${2:-}" ] || echo "$V recording: $(mem "$(app_pid)")"
-  a=$("$P" up "${KEY:-58}"); b=$("$P" wait-clip "$c" 10) && echo $((b - a)) >>"$T/times" || echo "no text"
+  a=$("$P" up "${KEY:-58}"); b=$("$P" wait-clip "$c" 10) && echo $((b - a)) >>"$T/times" || { echo "no text"; applog | tail -20; exit 1; }
   { kill $p; wait $p; } 2>/dev/null; sleep 1.3
 }
 result() { echo "$V $1 ms: $(tr '\n' ' ' <"$T/times") median $(median <"$T/times")"; : >"$T/times"; }
@@ -45,7 +45,8 @@ result() { echo "$V $1 ms: $(tr '\n' ' ' <"$T/times") median $(median <"$T/times
 for turn in 1 2 3; do
   echo "== Turn $turn"
   for V in before off on; do
-    variant $V; stop_app; : >"$T/config/voice-in/.env"; : >"$T/mock/heard"
+    # Two programs under one name: the system takes back what the other was allowed
+    variant $V; stop_app; grant_all >/dev/null; : >"$T/config/voice-in/.env"; : >"$T/mock/heard"
     for _ in 1 2 3 4 5; do
       A=$("$P" ms); launch; B=$("$P" wait-window "$PID" 20) && echo $((B - A)) >>"$T/times"
       sleep 0.3; { stop_app; wait "$PID"; } 2>/dev/null
