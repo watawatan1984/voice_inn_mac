@@ -81,7 +81,15 @@ check "works once allowed" '[ $(requests) -gt $N ]'
 echo "== Many recordings in a row"
 start_app gemini; front $TE; sleep 0.5
 N=$(requests); echo "before: $(mem "$(app_pid)")"
-for i in $(seq 25); do speak 0.6; sleep 0.6; done; sleep 1
+# One steady tone throughout, as starting a player anew can take longer than the recording
+python3 - "$T/tone.wav" <<'X'
+import array, math, sys, wave
+w = wave.open(sys.argv[1], "wb"); w.setnchannels(1); w.setsampwidth(2); w.setframerate(16000)
+w.writeframes(array.array("h", (int(8000 * math.sin(i / 6)) for i in range(16000 * 90))).tobytes())
+X
+afplay "$T/tone.wav" & TONE=$!; sleep 2
+for i in $(seq 25); do speak 0.6 quiet; sleep 0.6; done; sleep 1
+kill $TONE
 echo "after 25: $(mem "$(app_pid)")"
 check "all 25 went through ($(($(requests) - N)))" '[ $(($(requests) - N)) = 25 ]'
 
