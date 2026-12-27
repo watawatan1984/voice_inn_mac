@@ -1,0 +1,14 @@
+[package]
+name = "voice-in"
+description = "Hold a key, speak, and the text appears where you are typing"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+voice-in-core.workspace = true
+serde_json.workspace = true
+libc = "0.2"
+cpal = "0.18"

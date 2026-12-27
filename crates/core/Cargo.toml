@@ -1,0 +1,15 @@
+[package]
+name = "voice-in-core"
+description = "Platform-independent parts of Voice In: settings, prompts, audio processing, AI providers"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+serde_json.workspace = true
+base64 = "0.23"
+libc = "0.2"
+ureq = { version = "3", default-features = false, features = ["rustls-no-provider", "platform-verifier"] }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
