@@ -14,8 +14,8 @@ jobs:
     runs-on: macos-latest
     timeout-minutes: 25
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/cache@v4
+      - uses: actions/checkout@v5
+      - uses: actions/cache@v5
         with:
           path: |
             ~/.cargo/registry
@@ -35,13 +35,20 @@ jobs:
     runs-on: macos-latest
     timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/cache@v4
+      - uses: actions/checkout@v5
+      - uses: actions/cache/restore@v5
         with:
           path: |
             ~/.cargo/registry
             target
           key: release-${{ hashFiles('Cargo.lock') }}
       - run: scripts/build-app.sh
+      - uses: actions/cache/save@v5
+        with:
+          path: |
+            ~/.cargo/registry
+            target
+          key: release-${{ hashFiles('Cargo.lock') }}
+        continue-on-error: true
       - run: ls -l "dist/Voice In.app/Contents/MacOS"; du -sh "dist/Voice In.app"; codesign -dv "dist/Voice In.app"
       - run: tests/mac/e2e.sh
