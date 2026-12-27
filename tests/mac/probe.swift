@@ -35,10 +35,25 @@ func text(of bundle: String) -> String {
     return find(w as! AXUIElement, 4) ?? ""
 }
 
+// Prints when the key changed. An event sent just before a program ends can get
+// lost on its way to the system, so this stays until the system knows about it.
+func press(_ code: CGKeyCode, _ down: Bool) {
+    for _ in 1...5 {
+        let sent = ms()
+        key(code, down)
+        while ms() < sent + 1000 {
+            if CGEventSource.flagsState(.combinedSessionState).contains(.maskAlternate) == down { print(sent); return }
+            usleep(1000)
+        }
+        FileHandle.standardError.write("the system did not take the key; sending it again\n".data(using: .utf8)!)
+    }
+    fail("the key does not work")
+}
+
 let a = CommandLine.arguments
 switch a[1] {
-case "down": print(ms()); key(CGKeyCode(a[2])!, true)
-case "up": print(ms()); key(CGKeyCode(a[2])!, false)
+case "down": press(CGKeyCode(a[2])!, true)
+case "up": press(CGKeyCode(a[2])!, false)
 case "front": print(NSWorkspace.shared.frontmostApplication?.bundleIdentifier ?? "-")
 case "text": print(text(of: a[2]))
 case "wait-text":  // BUNDLE NEEDLE SECONDS: prints the time the text was there

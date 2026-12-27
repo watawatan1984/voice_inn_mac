@@ -38,7 +38,8 @@ X
 start_app gemini; front $TE; sleep 0.5
 speak 3.5; sleep 1.5
 read -r _ _ secs _ _ <<<"$(tail -1 "$T/mock/log")"
-check "stopped after 2 s ($secs)" 'python3 -c "import sys; sys.exit(not 1.5 < $secs < 2.4)"'
+# The limit counts from the key press, and a slow Mac needs up to a second to open the microphone
+check "stopped after 2 s ($secs)" 'python3 -c "import sys; sys.exit(not 0.7 < $secs < 2.4)"'
 python3 - "$T/config/voice-in/settings.json" <<'X'
 import json, sys
 p = sys.argv[1]; s = json.load(open(p)); s["audio"]["max_record_seconds"] = 60; json.dump(s, open(p, "w"))

@@ -27,6 +27,8 @@ audio_loopback() {
   sudo cp -R "$d" /Library/Audio/Plug-Ins/HAL/; sudo killall coreaudiod
   for _ in 1 2 3 4 5 6 7 8 9 10; do sleep 1; "$P" use-device VoiceInTestLoopback 2>/dev/null && break; done
   say -v Kyoko -o "$T/voice.aiff" "えーっと、パイソンでスクリプトを書いて、ギットハブにプッシュしてください。"
+  local line="今日の会議は三時からに変わりました。資料は先に送っておいてください。"
+  say -v Kyoko -o "$T/long.aiff" "$line$line$line$line"
   afplay "$T/voice.aiff" & "$P" level 3 || exit 1; wait
 }
 
@@ -92,11 +94,15 @@ editor() { : >"$T/note.txt"; open -e "$T/note.txt"; sleep 2; }
 requests() { wc -l <"$T/mock/log" | tr -d ' '; }
 
 # speak SECONDS_HELD: holds left Option while the voice plays; sets DOWN and UP
-# to the times of the press and the release
+# to the times of the press and the release. The voice is heard before the key
+# goes down, as a busy Mac can take seconds to start a player.
 speak() {
-  DOWN=$("$P" down 58)
   local player=
-  if [ "${2:-voice}" = voice ]; then afplay "$T/voice.aiff" & player=$!; fi
+  if [ "${2:-voice}" = voice ]; then
+    afplay "$T/long.aiff" & player=$!
+    for _ in $(seq 20); do "$P" level 0.3 >/dev/null 2>&1 && break; done
+  fi
+  DOWN=$("$P" down 58)
   sleep "$1"
   UP=$("$P" up 58)
   [ -z "$player" ] || { kill $player; wait $player; } 2>/dev/null

@@ -7,7 +7,7 @@ use cpal::{Device, FromSample, Sample, SampleFormat, SizedSample, Stream, Stream
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::mpsc::{channel, Sender};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use voice_in_core::audio::{Capture, Recording};
 use voice_in_core::config::InputDevice;
 use voice_in_core::lock;
@@ -19,7 +19,7 @@ pub struct Input {
 }
 
 enum Cmd {
-    Start(Input, u32),
+    Start(Input, u32, Instant),
     Stop(Box<dyn FnOnce(Recording) + Send>),
     MeterOn(Input),
     MeterOff,
@@ -48,9 +48,15 @@ impl Recorder {
                 let mut meter: Option<Stream> = None;
                 for cmd in rx {
                     match cmd {
-                        Cmd::Start(input, max) => {
+                        Cmd::Start(input, max, asked) => {
                             recording = match start(&input, max, &on_error) {
-                                Ok(r) => Some(r),
+                                Ok(r) => {
+                                    info!(
+                                        "microphone open after {} ms",
+                                        asked.elapsed().as_millis()
+                                    );
+                                    Some(r)
+                                }
                                 Err(e) => {
                                     warning!("recording did not start: {e}");
                                     on_error(true, e);
@@ -86,7 +92,7 @@ impl Recorder {
     }
 
     pub fn start(&self, input: Input, max_seconds: u32) {
-        let _ = self.tx.send(Cmd::Start(input, max_seconds));
+        let _ = self.tx.send(Cmd::Start(input, max_seconds, Instant::now()));
     }
 
     /// Ends the recording and hands it to `done` on the audio thread. Empty if

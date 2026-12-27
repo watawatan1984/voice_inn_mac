@@ -51,6 +51,11 @@ jobs:
       - run: scripts/build-app.sh
       - run: tests/mac/e2e.sh
         timeout-minutes: 8
+      - name: The install command from the README
+        run: |
+          scripts/build-app.sh --install
+          sleep 5
+          pgrep -fl "/Applications/Voice In.app/Contents/MacOS/voice-in"
 
   more:
     if: inputs.everything
