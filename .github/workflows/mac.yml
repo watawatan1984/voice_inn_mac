@@ -53,3 +53,22 @@ jobs:
       - run: ls -l "dist/Voice In.app/Contents/MacOS"; du -sh "dist/Voice In.app"; codesign -dv "dist/Voice In.app"
       - run: tests/mac/e2e.sh
         timeout-minutes: 6
+  compare:
+    runs-on: macos-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+      - uses: actions/cache/restore@v5
+        with:
+          path: |
+            ~/.cargo/registry
+            target
+          key: release-${{ hashFiles('Cargo.lock') }}
+      - run: scripts/build-app.sh
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+      - run: tests/compare/compare.sh
+        timeout-minutes: 15

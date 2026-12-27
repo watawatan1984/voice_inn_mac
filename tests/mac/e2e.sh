@@ -58,9 +58,7 @@ check "recognized, then refined" 'tail -1 "$T/mock/log" | grep -q chat/completio
 check "pasted" '"$P" text $TE | grep -q "番。貼り付けテスト[0-9]*番。貼"'
 
 echo "== Moving the button"
-"$P" windows "$(app_pid)"
-B=$("$P" windows "$(app_pid)" | tr -d '\n' | python3 -c "import re,sys; s=sys.stdin.read(); print(*[re.search(k+r' = (-?[0-9]+)', s)[1] for k in 'XY'])")
-read -r X Y <<<"$B"; "$P" drag $((X + 30)) $((Y + 30)) -200 -100; sleep 0.8
+read -r X Y <<<"$("$P" button "$(app_pid)")"; "$P" drag $((X + 30)) $((Y + 30)) -200 -100; sleep 0.8
 check "the new place is saved" 'python3 -c "import json; p=json.load(open(\"$T/config/voice-in/settings.json\"))[\"ui\"][\"overlay_pos\"]; print(p); assert abs(p[0]-($X-200))<3 and abs(p[1]-($Y-100))<3"'
 
 echo "== Without the permission to paste"
@@ -87,5 +85,5 @@ check "all 25 went through ($(($(requests) - N)))" '[ $(($(requests) - N)) = 25 
 
 echo "== Log"; applog | tail -40
 check "no key and no spoken text in the log" '! applog | grep -q "貼り付けテスト\|GEMINI_API_KEY"'
-stop_app; kill $MOCK
+stop_app; kill $MOCK $LOOP
 echo "$PASS passed, $FAIL failed"; [ $FAIL = 0 ]

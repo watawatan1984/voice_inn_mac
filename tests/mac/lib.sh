@@ -16,13 +16,16 @@ check() { if eval "$2"; then ok "$1"; else bad "$1 [$2]"; fi; }
 
 build_probe() { swiftc -O tests/mac/probe.swift -o "$P" 2>&1 | grep -i error; "$P" ms >/dev/null; }
 
-# What the virtual sound device of the runner plays has to come back as its input
+# The runner has a virtual sound device that swallows what is played. A tap on
+# the system's sound, offered as a microphone, closes the loop.
 audio_loopback() {
   osascript -e 'set volume output volume 100' -e 'set volume input volume 100'
   say -v Kyoko -o "$T/voice.aiff" "えーっと、パイソンでスクリプトを書いて、ギットハブにプッシュしてください。"
-  afinfo "$T/voice.aiff" | grep -i duration
-  "$P" level 1
-  afplay "$T/voice.aiff" & "$P" level 2; wait $!
+  tcc "INSERT OR REPLACE INTO access (service,client,client_type,auth_value,auth_reason,auth_version,indirect_object_identifier_type,indirect_object_identifier,flags) SELECT 'kTCCServiceAudioCapture',client,client_type,2,4,1,0,'UNUSED',0 FROM access WHERE service='kTCCServiceMicrophone' OR client='/bin/bash';"
+  grant kTCCServiceAudioCapture; sudo killall tccd; sleep 1
+  "$P" loopback & LOOP=$!
+  sleep 3
+  afplay "$T/voice.aiff" & "$P" level 3; wait $!
 }
 
 # grant SERVICE / revoke SERVICE for the app under test
