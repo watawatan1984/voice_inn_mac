@@ -41,7 +41,7 @@ func press(_ code: CGKeyCode, _ down: Bool) {
     for _ in 1...5 {
         let sent = ms()
         key(code, down)
-        while ms() < sent + 200 {
+        while ms() < sent + 1000 {
             if CGEventSource.flagsState(.combinedSessionState).contains(.maskAlternate) == down { print(sent); return }
             usleep(1000)
         }
