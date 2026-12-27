@@ -59,12 +59,14 @@ impl Recorder {
                             };
                         }
                         Cmd::Stop(done) => {
-                            let r = recording.take().and_then(|(stream, capture)| {
-                                drop(stream);
-                                let c = lock(&capture).take();
-                                c.map(Capture::finish)
-                            });
-                            done(r.unwrap_or_default());
+                            // Hand over first. Closing the device can take a
+                            // while, and nobody should wait for that.
+                            let (stream, r) = match recording.take() {
+                                Some((stream, sink)) => (Some(stream), lock(&sink).take()),
+                                None => (None, None),
+                            };
+                            done(r.map(Capture::finish).unwrap_or_default());
+                            drop(stream);
                         }
                         Cmd::MeterOn(input) => {
                             meter = open_meter(&input, &meter_level)
