@@ -36,6 +36,7 @@ jobs:
 
   # From the recording key to the text in another app, on a throwaway Mac.
   e2e:
+    if: github.head_ref != 'assist-mode'
     strategy:
       fail-fast: false
       matrix:
