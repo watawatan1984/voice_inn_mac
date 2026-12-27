@@ -24,11 +24,14 @@ fn codes(k: HoldKey) -> (i64, u64, u64, CGEventFlags) {
     const L_ALT: u64 = 0x20;
     const R_ALT: u64 = 0x40;
     const R_CTRL: u64 = 0x2000;
+    const L_CMD: u64 = 0x8;
+    const R_CMD: u64 = 0x10;
     match k {
         HoldKey::AltL => (58, L_ALT, R_ALT, CGEventFlags::MaskAlternate),
         HoldKey::AltR => (61, R_ALT, L_ALT, CGEventFlags::MaskAlternate),
         HoldKey::CtrlL => (59, L_CTRL, R_CTRL, CGEventFlags::MaskControl),
         HoldKey::CtrlR => (62, R_CTRL, L_CTRL, CGEventFlags::MaskControl),
+        HoldKey::CmdR => (54, R_CMD, L_CMD, CGEventFlags::MaskCommand),
     }
 }
 
@@ -48,6 +51,13 @@ pub fn change(key: HoldKey, code: i64, flags: CGEventFlags) -> Option<bool> {
 pub fn still_down(key: HoldKey) -> bool {
     let state = CGEventSourceStateID::CombinedSessionState;
     CGEventSource::flags_state(state).contains(codes(key).3)
+}
+
+/// How many ordinary keys have been pressed since the Mac started. The system
+/// only tells the number, not which keys.
+pub fn keys_pressed() -> u32 {
+    let state = CGEventSourceStateID::CombinedSessionState;
+    CGEventSource::counter_for_event_type(state, CGEventType::KeyDown)
 }
 
 pub struct Hotkey {
@@ -130,6 +140,10 @@ mod tests {
         assert_eq!(change(HoldKey::AltL, 58, f(alt | 0x40)), Some(false));
         // No left/right detail at all.
         assert_eq!(change(HoldKey::AltR, 61, f(alt)), Some(true));
+        let cmd = CGEventFlags::MaskCommand.0;
+        assert_eq!(change(HoldKey::CmdR, 54, f(cmd | 0x10)), Some(true));
+        assert_eq!(change(HoldKey::CmdR, 54, f(cmd | 0x8)), Some(false));
+        assert_eq!(change(HoldKey::CmdR, 55, f(cmd | 0x8)), None);
         assert_eq!(change(HoldKey::CtrlR, 62, f(CGEventFlags::MaskControl.0 | 0x2000)), Some(true));
     }
 }

@@ -11,27 +11,29 @@ use crate::permissions::PermissionsWindow;
 use crate::recorder::{Input, Recorder};
 use crate::settings::SettingsWindow;
 use crate::target::{self, Target};
-use crate::ui::Ticker;
+use crate::ui::{once, Ticker};
 use crate::wizard::Wizard;
-use crate::{perm, recorder};
+use crate::{assist, perm, recorder};
 use dispatch2::{DispatchQueue, DispatchTime};
 use objc2::rc::Retained;
 use objc2::MainThreadMarker;
-use objc2_app_kit::{NSApplication, NSMenu};
+use objc2_app_kit::{NSApplication, NSEvent, NSMenu, NSWorkspace};
 use objc2_core_graphics::CGEventFlags;
+use objc2_foundation::{NSPoint, NSString};
 use serde_json::json;
 use std::cell::{Cell, OnceCell, RefCell};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::Duration;
+use voice_in_core::assist::Mode;
 use voice_in_core::audio::{Recording, SilenceRule};
-use voice_in_core::config::{Config, InputDevice, Provider};
+use voice_in_core::config::{Config, HoldKey, InputDevice, Provider};
 use voice_in_core::context::{self, Window};
 use voice_in_core::providers::http::Http;
 use voice_in_core::providers::local::LocalRun;
 use voice_in_core::providers::Job;
-use voice_in_core::session::{Host, Session, Status, Timer, Transcript};
+use voice_in_core::session::{Host, Session, Status, Timer, Transcript, Use};
 use voice_in_core::{history, lock};
 
 thread_local! {
@@ -56,12 +58,35 @@ pub fn later(ms: u64, f: impl FnOnce(&'static App) + Send + 'static) {
     }
 }
 
+/// What a recording is for.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Purpose {
+    Dictate,
+    Assist,
+}
+
+/// What the menu that is open, or was opened last, is about.
+enum Offer {
+    Files {
+        files: Vec<PathBuf>,
+        open: bool,
+        /// For Finder's own search, when there are more than the menu shows.
+        more: Option<String>,
+    },
+    Script(Mode),
+}
+
 pub struct App {
     pub mtm: MainThreadMarker,
     pub cfg: RefCell<Config>,
     pub recorder: Recorder,
     session: RefCell<Session>,
     status: Cell<Status>,
+    /// Of the current recording, or the last one.
+    purpose: Cell<Purpose>,
+    /// [`hotkey::keys_pressed`] when the assist key went down.
+    typed: Cell<u32>,
+    offered: RefCell<Option<Offer>>,
     http: Arc<Http>,
     overlay: Overlay,
     tray: Tray,
@@ -105,6 +130,9 @@ impl App {
             }),
             session: RefCell::new(Session::new()),
             status: Cell::new(Status::Idle),
+            purpose: Cell::new(Purpose::Dictate),
+            typed: Cell::new(0),
+            offered: RefCell::default(),
             http: Arc::new(Http::new()),
             overlay,
             tray: Tray::new(mtm, &menu_target),
@@ -186,26 +214,50 @@ impl App {
     }
 
     pub fn key_event(&self, code: i64, flags: CGEventFlags) {
-        let key = self.cfg.borrow().hold_key();
-        match hotkey::change(key, code, flags) {
-            Some(true) => self.key_down(),
-            Some(false) => self.release(),
-            None => {}
+        let (dictate, assist) = {
+            let c = self.cfg.borrow();
+            let assist = c.assist_enabled() && !c.assist_key_taken();
+            (c.hold_key(), assist.then(|| c.assist_key()))
+        };
+        if let Some(down) = hotkey::change(dictate, code, flags) {
+            self.key_moved(Purpose::Dictate, dictate, down);
+        } else if let Some(key) = assist {
+            if let Some(down) = hotkey::change(key, code, flags) {
+                self.key_moved(Purpose::Assist, key, down);
+            }
         }
     }
 
-    fn key_down(&self) {
-        if !self.press() {
+    fn key_moved(&self, purpose: Purpose, key: HoldKey, down: bool) {
+        if down {
+            self.key_down(purpose, key);
+        } else if purpose == self.purpose.get() {
+            // Letting go of the other key must not end this recording.
+            self.key_up();
+        }
+    }
+
+    fn key_up(&self) {
+        // Another key in between makes it a shortcut such as ⌘C, not a request.
+        if self.purpose.get() == Purpose::Assist && hotkey::keys_pressed() != self.typed.get() {
+            info!("the assist key was part of a shortcut");
+            return self.session.borrow_mut().cancel(&mut Bridge(self));
+        }
+        self.release();
+    }
+
+    fn key_down(&self, purpose: Purpose, key: HoldKey) {
+        if !self.press(purpose) {
             return info!("still busy with the last recording; the key is ignored");
         }
+        self.typed.set(hotkey::keys_pressed());
         let missed = Cell::new(0);
         let t = Ticker::new(0.25, move || {
             with(|a| {
-                let key = a.cfg.borrow().hold_key();
                 missed.set(if hotkey::still_down(key) { 0 } else { missed.get() + 1 });
                 if missed.get() == 2 {
                     warning!("the key was let go without telling us");
-                    a.release();
+                    a.key_up();
                 }
             });
         });
@@ -214,8 +266,13 @@ impl App {
 
     /// Starts recording. The hotkey calls this; so could anything else later.
     /// `false` when the last recording is not finished yet.
-    pub fn press(&self) -> bool {
-        self.session.borrow_mut().press(&mut Bridge(self))
+    pub fn press(&self, purpose: Purpose) -> bool {
+        let mut session = self.session.borrow_mut();
+        if session.is_busy() {
+            return false;
+        }
+        self.purpose.set(purpose);
+        session.press(&mut Bridge(self))
     }
 
     pub fn release(&self) {
@@ -234,6 +291,83 @@ impl App {
         } else {
             // The device vanished midway. What was said so far still counts.
             self.release();
+        }
+    }
+
+    /// Shows the end of something that went on after its request was over.
+    pub fn report(&self, result: Result<String, String>, keep: bool) {
+        let (Ok(text) | Err(text)) = &result;
+        self.tell(text, 6000);
+        match result {
+            Ok(t) if keep => remember(self, t, String::new()),
+            Ok(_) => {}
+            Err(e) => remember(self, String::new(), e),
+        }
+    }
+
+    // ---- Choices ----------------------------------------------------------
+
+    pub fn offer_files(&self, files: Vec<PathBuf>, found: usize, open: bool, more: Option<String>) {
+        let mut names: Vec<String> = files.iter().map(|f| file_label(f)).collect();
+        if more.is_some() {
+            names.push(self.t("assist_in_finder"));
+        }
+        let found = found.to_string();
+        let title = self.cfg.borrow().tr("assist_many_files", &[("count", &found)]);
+        self.offer(title, names, Offer::Files { files, open, more });
+    }
+
+    pub fn offer_script(&self, mode: Mode) {
+        let (title, items) = {
+            let c = self.cfg.borrow();
+            let name = [("name", mode.name())];
+            let title = c.tr("assist_confirm", &name);
+            (title, vec![c.tr("assist_run", &name), c.t("assist_not_run")])
+        };
+        self.offer(title, items, Offer::Script(mode));
+    }
+
+    fn offer(&self, title: String, items: Vec<String>, offer: Offer) {
+        *self.offered.borrow_mut() = Some(offer);
+        // From a timer, not from the main queue: the menu holds up its caller
+        // until it is closed, and the queue has to go on meanwhile.
+        once(0.05, move || {
+            with(|a| {
+                let f = a.overlay.frame();
+                let at = if a.overlay.is_visible() {
+                    NSPoint::new(f.min().x, f.min().y - 4.0)
+                } else {
+                    NSEvent::mouseLocation()
+                };
+                a.hud.hide_text(&title);
+                menu::offer(&a.menu_target, &title, &items, at);
+            });
+        });
+    }
+
+    pub fn picked(&self, i: usize) {
+        let lang = self.cfg.borrow().language();
+        match self.offered.take() {
+            Some(Offer::Files { files, open, more }) => match (files.get(i).cloned(), more) {
+                (Some(f), _) => {
+                    std::thread::spawn(move || {
+                        let result = assist::show_file(&f, open, &lang);
+                        later(0, move |a| a.report(result, true));
+                    });
+                }
+                (None, Some(words)) => {
+                    let words = NSString::from_str(&words);
+                    NSWorkspace::sharedWorkspace().showSearchResultsForQueryString(&words);
+                }
+                _ => {}
+            },
+            Some(Offer::Script(mode)) if i == 0 => {
+                std::thread::spawn(move || {
+                    let result = assist::carry_out(&mode, &lang);
+                    later(0, move |a| a.report(result, true));
+                });
+            }
+            _ => {}
         }
     }
 
@@ -355,10 +489,13 @@ impl App {
 
     /// Brings everything on screen in line with the settings.
     pub fn settings_changed(&self) {
-        let (provider, tip) = {
+        let (provider, tip, taken) = {
             let c = self.cfg.borrow();
-            (c.provider(), c.t("tooltip_hold_key"))
+            (c.provider(), c.t("tooltip_hold_key"), c.assist_key_taken())
         };
+        if taken {
+            self.tell(&self.t("assist_same_key"), 8000);
+        }
         self.overlay.set_provider(provider);
         self.overlay.set_tip(&tip);
         menu::install_main(self.mtm, &self.menu_target, &self.cfg.borrow());
@@ -388,6 +525,21 @@ impl App {
             NSApplication::sharedApplication(self.mtm).terminate(None);
         }
     }
+}
+
+/// "見積書.pdf  –  Documents"
+fn file_label(f: &std::path::Path) -> String {
+    let part = |p: Option<&std::ffi::OsStr>| {
+        let p = p.unwrap_or_default().to_string_lossy();
+        let p: String = p.chars().filter(|c| !c.is_control()).collect();
+        if p.chars().count() > 50 {
+            p.chars().take(47).chain("...".chars()).collect()
+        } else {
+            p
+        }
+    };
+    let folder = part(f.parent().and_then(|p| p.file_name()));
+    format!("{}  –  {folder}", part(f.file_name()))
 }
 
 /// Waits for the other app to come forward, for up to `tries` × 20 ms.
@@ -423,7 +575,10 @@ impl Host for Bridge<'_> {
         let (input, max, plain) = {
             let c = a.cfg.borrow();
             let input = Input { device: c.input_device(), gain_db: c.gain_db() };
-            let job = Job::new(&c, context::prompts_for(&c, None), helper_path());
+            let job = match a.purpose.get() {
+                Purpose::Dictate => Job::new(&c, context::prompts_for(&c, None), helper_path()),
+                Purpose::Assist => Job::listen(&c, helper_path()),
+            };
             (input, c.max_record_seconds(), job)
         };
         a.recorder.start(input, max);
@@ -460,6 +615,9 @@ impl Host for Bridge<'_> {
 
     fn transcribe(&mut self, id: u64, recording: Recording) {
         let a = self.0;
+        if a.purpose.get() == Purpose::Assist {
+            return self.assist(id, recording);
+        }
         let window = a.target.borrow().as_ref().map(|t| Window {
             app: t.name.clone(),
             title: lock(&a.title.borrow()).clone().unwrap_or_default(),
@@ -483,30 +641,7 @@ impl Host for Bridge<'_> {
             job.provider.id(),
             job.prompts.category.as_deref().unwrap_or("-")
         );
-        let engine = a.engine.take();
-        let http = a.http.clone();
-        std::thread::spawn(move || {
-            let begun = std::time::Instant::now();
-            // Only the local engine hands something over. A cloud connection
-            // still being opened is not worth waiting for.
-            let prepared = (job.provider == Provider::Local)
-                .then(|| engine.and_then(|e| e.join().ok()).flatten())
-                .flatten();
-            let result = job.run(&http, &recording.pcm, prepared);
-            drop(recording);
-            match &result {
-                Ok(t) => info!(
-                    "{} characters in {} ms",
-                    t.text.chars().count(),
-                    begun.elapsed().as_millis()
-                ),
-                Err(e) => warning!("no text: {e}"),
-            }
-            later(0, move |a| {
-                a.session.borrow_mut().finished(&mut Bridge(a), id, result);
-                give_back_memory();
-            });
-        });
+        self.work(id, job, recording, |_, _, heard| Ok(heard));
     }
 
     fn discard(&mut self, recording: &Recording) {
@@ -529,15 +664,30 @@ impl Host for Bridge<'_> {
 
     fn deliver(&mut self, t: &Transcript) {
         let a = self.0;
+        if t.used_for == Use::Told {
+            let shown: String = t.text.chars().take(400).collect();
+            a.tell(&shown, (4000 + 80 * shown.chars().count() as u64).min(20_000));
+            return remember(a, t.text.clone(), String::new());
+        }
         let (text, auto_paste, delay) = {
             let c = a.cfg.borrow();
-            let text = context::apply_dictionary(&t.text, &c.dictionary());
+            let text = match t.used_for {
+                Use::Dictated => context::apply_dictionary(&t.text, &c.dictionary()),
+                _ => t.text.clone(),
+            };
             (text, c.auto_paste(), c.paste_delay_ms())
         };
         if !text.is_empty() {
             target::copy(&text);
-            if auto_paste {
-                let target = a.target.borrow().clone();
+            let target = a.target.borrow().clone();
+            let risky = t.used_for == Use::Written
+                && text.contains('\n')
+                && target.as_ref().is_some_and(target::is_terminal);
+            if t.used_for == Use::Copied {
+                // Its note says so.
+            } else if auto_paste && risky {
+                a.tell(&a.t("assist_terminal"), 5000);
+            } else if auto_paste {
                 later(delay, move |a| a.paste(target));
             }
         }
@@ -563,13 +713,73 @@ impl Host for Bridge<'_> {
 
     fn show(&mut self, status: Status) {
         self.0.status.set(status);
-        self.0.overlay.show(status);
-        self.0.tray.show(status);
+        let assist = self.0.purpose.get() == Purpose::Assist;
+        self.0.overlay.show(status, assist);
+        self.0.tray.show(status, assist);
     }
 
     fn schedule(&mut self, after_ms: u64, timer: Timer, generation: u64) {
         later(after_ms, move |a| {
             a.session.borrow_mut().timer(&mut Bridge(a), timer, generation);
+        });
+    }
+}
+
+impl Bridge<'_> {
+    /// Transcribes in the background, passes the result through `then`, and
+    /// hands it to the session.
+    fn work(
+        &self,
+        id: u64,
+        job: Job,
+        recording: Recording,
+        then: impl FnOnce(&Job, &Http, Transcript) -> Result<Transcript, String> + Send + 'static,
+    ) {
+        let engine = self.0.engine.take();
+        let http = self.0.http.clone();
+        std::thread::spawn(move || {
+            let begun = std::time::Instant::now();
+            // Only the local engine hands something over. A cloud connection
+            // still being opened is not worth waiting for.
+            let prepared = (job.provider == Provider::Local)
+                .then(|| engine.and_then(|e| e.join().ok()).flatten())
+                .flatten();
+            let heard = job.run(&http, &recording.pcm, prepared);
+            drop(recording);
+            match &heard {
+                Ok(t) => info!(
+                    "{} characters in {} ms",
+                    t.text.chars().count(),
+                    begun.elapsed().as_millis()
+                ),
+                Err(e) => warning!("no text: {e}"),
+            }
+            let result = heard.and_then(|t| then(&job, &http, t));
+            later(0, move |a| {
+                a.session.borrow_mut().finished(&mut Bridge(a), id, result);
+                give_back_memory();
+            });
+        });
+    }
+
+    fn assist(&self, id: u64, recording: Recording) {
+        let (job, assist, dictionary) = {
+            let c = self.0.cfg.borrow();
+            (Job::listen(&c, helper_path()), c.assist(), c.dictionary())
+        };
+        let target = self.0.target.borrow().as_ref().map(|t| t.pid);
+        self.0.job_provider.set(job.provider);
+        info!("{:.1} s for {}, assist mode", recording.stats.seconds, job.provider.id());
+        self.work(id, job, recording, move |job, http, heard| {
+            let text = context::apply_dictionary(&heard.text, &dictionary);
+            let t = assist::request(&assist, job, http, &text, target)?;
+            Ok(match (t.used_for, heard.note) {
+                // Shown as it is, so the note has to be part of it.
+                (Use::Told, Some(n)) if !t.text.contains(&n) => {
+                    Transcript { text: format!("{}\n{n}", t.text), ..t }
+                }
+                (_, n) => Transcript { note: t.note.or(n), ..t },
+            })
         });
     }
 }

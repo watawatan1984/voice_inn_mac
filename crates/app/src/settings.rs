@@ -1,6 +1,8 @@
-//! The settings window: general, prompts, dictionary, categories, history.
+//! The settings window: general, prompts, dictionary, categories, assist,
+//! history.
 
 use crate::app::{self, device_choices, App};
+use crate::assist_tab::{self, AssistTab};
 use crate::history::HistoryList;
 use crate::recorder::Input;
 use crate::ui::{
@@ -60,11 +62,12 @@ pub struct SettingsWindow {
     /// Edits per category, and the category on screen.
     categories: Vec<(Vec<String>, String)>,
     category_shown: usize,
+    pub assist: AssistTab,
     history: HistoryList,
     _actions: Vec<Actions>,
 }
 
-fn act(f: impl Fn(&mut SettingsWindow, &'static App) + Copy + 'static) -> impl Fn() + 'static {
+pub fn act(f: impl Fn(&mut SettingsWindow, &'static App) + Copy + 'static) -> impl Fn() + 'static {
     move || app::with(|a| a.with_settings(|s| f(s, a)))
 }
 
@@ -226,6 +229,11 @@ impl SettingsWindow {
         p.buttons(&[&clear]);
         let (cats, act4) = p.finish();
 
+        // ---- Assist
+        let mut p = Page::new(mtm, tab_w, 100.0);
+        let assist = AssistTab::add(&mut p, &cfg);
+        let (assist_view, act7) = p.finish();
+
         // ---- History
         let mut p = Page::new(mtm, tab_w, 100.0);
         let history = HistoryList::add(&mut p, &cfg, 210.0, 190.0);
@@ -247,6 +255,7 @@ impl SettingsWindow {
             (t("tab_prompts"), &prompts),
             (t("tab_dictionary"), &dict),
             (t("tab_categories"), &cats),
+            (t("tab_assist"), &assist_view),
             (t("history_title"), &hist),
         ] {
             let scroll = NSScrollView::initWithFrame(
@@ -315,8 +324,9 @@ impl SettingsWindow {
             assign_to,
             categories,
             category_shown: 0,
+            assist,
             history,
-            _actions: vec![act1, act2, act3, act4, act5, act6],
+            _actions: vec![act1, act2, act3, act4, act5, act6, act7],
         };
         s.show_category(0);
         s.show_detected(&cfg);
@@ -511,12 +521,16 @@ impl SettingsWindow {
 
     fn save(&mut self, a: &'static App) {
         self.keep_category();
-        let result = self.write(&mut a.cfg.borrow_mut());
+        let assist = self.assist.value();
+        let result = self.write(&mut a.cfg.borrow_mut(), assist);
         a.settings_changed();
         let (title, text) = {
             let c = a.cfg.borrow();
             match &result {
-                Ok(()) => (c.t("saved_title"), c.t("saved_message")),
+                Ok(()) => {
+                    let more = assist_tab::warning(&c).map(|w| format!("\n\n⚠️ {w}"));
+                    (c.t("saved_title"), c.t("saved_message") + &more.unwrap_or_default())
+                }
                 Err(e) => (c.t("warning_title"), c.tr("save_failed", &[("error", e)])),
             }
         };
@@ -524,7 +538,7 @@ impl SettingsWindow {
         ui::sheet(&self.win.window, &title, &text, &[&a.t("ok")], || {});
     }
 
-    fn write(&self, cfg: &mut Config) -> Result<(), String> {
+    fn write(&self, cfg: &mut Config, assist: Value) -> Result<(), String> {
         cfg.set_env("AI_PROVIDER", Provider::ALL[self.provider.index()].id())?;
         cfg.set_env("GEMINI_MODEL", &self.gemini_model.stringValue().to_string())?;
         // As before, an emptied key field leaves the saved key alone.
@@ -572,6 +586,7 @@ impl SettingsWindow {
             "context_aware_enabled": self.context_aware.state() == NSControlStateValueOn,
             "app_categories": words,
             "category_prompts": prompts,
+            "assist": assist,
         }))
     }
 }

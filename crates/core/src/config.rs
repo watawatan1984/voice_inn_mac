@@ -1,5 +1,6 @@
 //! `settings.json` and `.env`, with the same keys and defaults as before.
 
+use crate::assist::Assist;
 use crate::dotenv;
 use crate::models;
 use crate::paths::{write_atomic, Paths};
@@ -50,10 +51,15 @@ pub enum HoldKey {
     AltR,
     CtrlL,
     CtrlR,
+    /// For assist mode only. Japanese MacBooks have no right Option key, but
+    /// every one has a right Command key.
+    CmdR,
 }
 
 impl HoldKey {
     pub const ALL: [HoldKey; 4] = [HoldKey::AltL, HoldKey::AltR, HoldKey::CtrlL, HoldKey::CtrlR];
+    pub const ASSIST: [HoldKey; 5] =
+        [HoldKey::CmdR, HoldKey::AltR, HoldKey::CtrlL, HoldKey::CtrlR, HoldKey::AltL];
 
     pub fn id(self) -> &'static str {
         match self {
@@ -61,6 +67,7 @@ impl HoldKey {
             HoldKey::AltR => "alt_r",
             HoldKey::CtrlL => "ctrl_l",
             HoldKey::CtrlR => "ctrl_r",
+            HoldKey::CmdR => "cmd_r",
         }
     }
 }
@@ -229,6 +236,24 @@ impl Config {
     pub fn hold_key(&self) -> HoldKey {
         let id = self.settings["audio"]["hold_key"].as_str().unwrap_or("");
         HoldKey::ALL.into_iter().find(|k| k.id() == id).unwrap_or(HoldKey::AltL)
+    }
+
+    pub fn assist_enabled(&self) -> bool {
+        self.settings["assist"]["enabled"].as_bool().unwrap_or(false)
+    }
+
+    pub fn assist_key(&self) -> HoldKey {
+        let id = self.settings["assist"]["key"].as_str().unwrap_or("");
+        HoldKey::ASSIST.into_iter().find(|k| k.id() == id).unwrap_or(HoldKey::CmdR)
+    }
+
+    /// One key cannot do both. The recording key keeps working as before.
+    pub fn assist_key_taken(&self) -> bool {
+        self.assist_enabled() && self.assist_key() == self.hold_key()
+    }
+
+    pub fn assist(&self) -> Assist {
+        Assist::from_json(&self.settings["assist"])
     }
 
     pub fn input_device(&self) -> InputDevice {
@@ -413,5 +438,23 @@ mod tests {
         c.set_env("GROQ_API_KEY", " gsk_1\n").unwrap();
         assert_eq!(c.groq_key().unwrap(), "gsk_1");
         assert_eq!(Config::load(Paths::in_dir(&d)).groq_key().unwrap(), "gsk_1");
+    }
+
+    #[test]
+    fn assist_mode_is_off_until_chosen_and_never_takes_the_recording_key() {
+        let mut c = cfg("assist");
+        assert!(!c.assist_enabled() && !c.assist_key_taken());
+        assert_eq!(c.assist_key(), HoldKey::CmdR);
+        assert_eq!(c.assist(), Assist { modes: vec![], free: true });
+        let modes = json!([{"words": ["a b"], "kind": "ai", "prompt": "p"}]);
+        c.update(json!({"assist": {"enabled": true, "key": "alt_l", "modes": modes}})).unwrap();
+        let mut c = Config::load(c.paths.clone());
+        assert!(c.assist_enabled() && c.assist_key_taken());
+        assert_eq!(c.assist().modes.len(), 1);
+        c.update(json!({"assist": {"key": "ctrl_l", "modes": []}})).unwrap();
+        assert!(!c.assist_key_taken() && c.assist().modes.is_empty());
+        // Right Command is not offered for dictation.
+        c.update(json!({"audio": {"hold_key": "cmd_r"}, "assist": 3})).unwrap();
+        assert_eq!((c.hold_key(), c.assist_key()), (HoldKey::AltL, HoldKey::CtrlL));
     }
 }

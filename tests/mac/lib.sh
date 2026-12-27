@@ -90,10 +90,11 @@ applog() { cat "$T/state/voice-in/app.log"; }
 
 # No AppleScript here: it would wait for a permission nobody can click on
 front() { open -b "$1"; sleep 0.5; }
-editor() { : >"$T/note.txt"; open -e "$T/note.txt"; sleep 2; }
+# A new, empty text; writing over the open one makes TextEdit ask what to do
+editor() { NOTE=$(mktemp "$T/note.XXXXXX") && mv "$NOTE" "$NOTE.txt"; open -e "$NOTE.txt"; sleep 2; }
 requests() { wc -l <"$T/mock/log" | tr -d ' '; }
 
-# speak SECONDS_HELD: holds left Option while the voice plays; sets DOWN and UP
+# speak SECONDS_HELD: holds the key (left Option, or $KEY) while the voice plays; sets DOWN and UP
 # to the times of the press and the release. The voice is heard before the key
 # goes down, as a busy Mac can take seconds to start a player.
 speak() {
@@ -102,9 +103,9 @@ speak() {
     afplay "$T/long.aiff" & player=$!
     for _ in $(seq 20); do "$P" level 0.3 >/dev/null 2>&1 && break; done
   fi
-  DOWN=$("$P" down 58)
+  DOWN=$("$P" down "${KEY:-58}")
   sleep "$1"
-  UP=$("$P" up 58)
+  UP=$("$P" up "${KEY:-58}")
   [ -z "$player" ] || { kill $player; wait $player; } 2>/dev/null
 }
 mem() { footprint -p "$1" 2>/dev/null | grep -m1 -o 'Footprint: [0-9.]* [KMG]B'; }

@@ -26,7 +26,7 @@ struct Look {
     border: u32,
 }
 
-fn look(status: Status, provider: Provider) -> Look {
+fn look(status: Status, provider: Provider, assist: bool) -> Look {
     let l = |emoji, top, bottom, border| Look { emoji, top, bottom, border, alpha: 0.94 };
     match status {
         Status::Idle => Look {
@@ -40,6 +40,7 @@ fn look(status: Status, provider: Provider) -> Look {
                 Provider::Local => 0x888888,
             },
         },
+        Status::Recording if assist => l("✨", 0x7c3aed, 0x5b21b6, 0xa78bfa),
         Status::Recording => l("🎙️", 0xdc143c, 0xb40a28, 0xff6b6b),
         Status::Processing => l("⏳", 0xffc107, 0xe6aa00, 0xffd93d),
         Status::Success => l("✅", 0x2ecc71, 0x23a05a, 0x4ade80),
@@ -50,6 +51,8 @@ fn look(status: Status, provider: Provider) -> Look {
 pub struct ViewState {
     status: Cell<Status>,
     provider: Cell<Provider>,
+    /// Whether a recording is a request in assist mode.
+    assist: Cell<bool>,
     /// Pointer position inside the button while it is being dragged.
     grab: Cell<Option<NSPoint>>,
 }
@@ -65,7 +68,7 @@ define_class!(
         #[unsafe(method(drawRect:))]
         fn draw(&self, _: NSRect) {
             let s = self.ivars();
-            let l = look(s.status.get(), s.provider.get());
+            let l = look(s.status.get(), s.provider.get(), s.assist.get());
             draw_button(&l, self.bounds());
         }
 
@@ -201,6 +204,7 @@ impl Overlay {
         let view = OverlayView::alloc(mtm).set_ivars(ViewState {
             status: Cell::new(Status::Idle),
             provider: Cell::new(provider),
+            assist: Cell::new(false),
             grab: Cell::new(None),
         });
         // SAFETY: NSView's designated initializer.
@@ -270,6 +274,10 @@ impl Overlay {
         self.panel.frame()
     }
 
+    pub fn is_visible(&self) -> bool {
+        self.panel.isVisible()
+    }
+
     pub fn toggle_visible(&self) {
         if self.panel.isVisible() {
             self.panel.orderOut(None);
@@ -283,7 +291,8 @@ impl Overlay {
         self.view.setNeedsDisplay(true);
     }
 
-    pub fn show(&self, status: Status) {
+    pub fn show(&self, status: Status, assist: bool) {
+        self.view.ivars().assist.set(assist);
         self.view.ivars().status.set(status);
         self.view.setNeedsDisplay(true);
         let idle = status == Status::Idle;

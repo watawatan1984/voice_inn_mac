@@ -1,10 +1,11 @@
-use super::{base_url, timeout_for, Http, Job, Reply};
+use super::{base_url, timeout_for, Choice, Http, Job, Reply};
 use crate::audio;
 use crate::config::Config;
 use crate::models::GEMINI_DEFAULT;
 use crate::session::Transcript;
 use base64::Engine;
 use serde_json::{json, Value};
+use std::time::Duration;
 
 /// A request may hold 20 MB, text and base64 included. This many samples come
 /// to about 18 MB, or seven minutes; anything longer goes in parts.
@@ -55,29 +56,115 @@ pub fn transcribe(job: &Job, http: &Http, pcm: &[i16]) -> Result<Transcript, Str
     let mut out = Transcript::default();
     let mut model = job.gemini_model.clone();
     for part in audio::split(pcm, MAX_SAMPLES) {
-        let mut reply = send(job, http, part, &model)?;
-        if reply.status == 404 && model != GEMINI_DEFAULT {
-            // Google retires models, and some only answer accounts that used
-            // them before. The words just spoken should not be lost over that.
-            out.note =
-                Some(job.msg("note_model_fallback", &[("old", &model), ("new", GEMINI_DEFAULT)]));
-            model = GEMINI_DEFAULT.to_string();
-            reply = send(job, http, part, &model)?;
-        }
-        if reply.status != 200 {
-            return Err(job.api_error(&reply));
-        }
-        out.text.push_str(&text_of(job, &reply)?);
+        let make = |thinking| body(part, &job.prompts.gemini, thinking);
+        let answer = ask(job, http, &mut model, &mut out.note, timeout_for(part), &make)?;
+        out.text.push_str(&text_of(job, &answer)?);
     }
     Ok(out)
 }
 
-fn send(job: &Job, http: &Http, pcm: &[i16], model: &str) -> Result<Reply, String> {
+pub fn write(job: &Job, http: &Http, system: &str, text: &str) -> Result<Transcript, String> {
+    let make = |thinking: Option<Value>| {
+        let mut b = json!({
+            "system_instruction": {"parts": [{"text": system}]},
+            "contents": [{"role": "user", "parts": [{"text": text}]}],
+        });
+        if let Some(t) = thinking {
+            b["generationConfig"] = json!({ "thinkingConfig": t });
+        }
+        b.to_string().into_bytes()
+    };
+    let mut out = Transcript::default();
+    let mut model = job.gemini_model.clone();
+    let answer = ask(job, http, &mut model, &mut out.note, Duration::from_secs(60), &make)?;
+    out.text = text_of(job, &answer)?;
+    Ok(out)
+}
+
+pub fn act(
+    job: &Job,
+    http: &Http,
+    system: &str,
+    text: &str,
+    tools: Vec<Value>,
+) -> Result<Choice, String> {
+    let make = |thinking: Option<Value>| {
+        let mut b = json!({
+            "system_instruction": {"parts": [{"text": system}]},
+            "contents": [{"role": "user", "parts": [{"text": text}]}],
+            "tools": [{"functionDeclarations": tools}],
+            // Always a tool, so that nothing said in passing is lost.
+            "toolConfig": {"functionCallingConfig": {"mode": "ANY"}},
+        });
+        // Choosing well is worth a moment's thought where a model offers it.
+        if let Some(t) = thinking {
+            let t =
+                if t["thinkingLevel"].is_string() { json!({"thinkingLevel": "low"}) } else { t };
+            b["generationConfig"] = json!({ "thinkingConfig": t });
+        }
+        b.to_string().into_bytes()
+    };
+    let mut out = Choice::default();
+    let mut model = job.gemini_model.clone();
+    for last in [false, true] {
+        let answer = ask(job, http, &mut model, &mut out.note, Duration::from_secs(60), &make)?;
+        let parts = answer["candidates"][0]["content"]["parts"].as_array();
+        for call in parts.into_iter().flatten().map(|p| &p["functionCall"]) {
+            if let Some(name) = call["name"].as_str() {
+                out.calls.push((name.to_string(), call["args"].clone()));
+            }
+        }
+        if !out.calls.is_empty() {
+            break;
+        }
+        // A malformed call is worth a second try; a refusal is not.
+        let garbled = answer["candidates"][0]["finishReason"] == "MALFORMED_FUNCTION_CALL";
+        if last || !garbled {
+            let text = text_of(job, &answer)?;
+            if !text.is_empty() {
+                out.calls.push(("answer".to_string(), json!({ "text": text })));
+            }
+            break;
+        }
+    }
+    Ok(out)
+}
+
+type MakeBody<'a> = &'a dyn Fn(Option<Value>) -> Vec<u8>;
+
+fn ask(
+    job: &Job,
+    http: &Http,
+    model: &mut String,
+    note: &mut Option<String>,
+    timeout: Duration,
+    make: MakeBody,
+) -> Result<Value, String> {
+    let mut reply = send(job, http, model, timeout, make)?;
+    if reply.status == 404 && model != GEMINI_DEFAULT {
+        // Google retires models, and some only answer accounts that used
+        // them before. The words just spoken should not be lost over that.
+        *note = Some(job.msg("note_model_fallback", &[("old", model), ("new", GEMINI_DEFAULT)]));
+        *model = GEMINI_DEFAULT.to_string();
+        reply = send(job, http, model, timeout, make)?;
+    }
+    if reply.status != 200 {
+        return Err(job.api_error(&reply));
+    }
+    serde_json::from_str(&reply.body).map_err(|e| job.msg("err_api", &[("error", &e.to_string())]))
+}
+
+fn send(
+    job: &Job,
+    http: &Http,
+    model: &str,
+    timeout: Duration,
+    make: MakeBody,
+) -> Result<Reply, String> {
     let path = format!("/v1beta/models/{model}:generateContent");
     let headers = [("x-goog-api-key", job.key()?), ("Content-Type", "application/json")];
     let post = |thinking: Option<Value>| {
-        let body = body(pcm, &job.prompts.gemini, thinking);
-        http.post(&job.base, &path, &headers, &body, timeout_for(pcm))
+        http.post(&job.base, &path, &headers, &make(thinking), timeout)
             .map_err(|e| job.http_error(e))
     };
     let level = thinking(model);
@@ -89,9 +176,7 @@ fn send(job: &Job, http: &Http, pcm: &[i16], model: &str) -> Result<Reply, Strin
     Ok(reply)
 }
 
-fn text_of(job: &Job, reply: &Reply) -> Result<String, String> {
-    let v: Value = serde_json::from_str(&reply.body)
-        .map_err(|e| job.msg("err_api", &[("error", &e.to_string())]))?;
+fn text_of(job: &Job, v: &Value) -> Result<String, String> {
     let candidate = &v["candidates"][0];
     let text: String = candidate["content"]["parts"]
         .as_array()

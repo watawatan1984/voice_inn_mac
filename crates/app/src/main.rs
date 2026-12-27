@@ -10,6 +10,10 @@ mod mac {
 #[cfg(target_os = "macos")]
 mod app;
 #[cfg(target_os = "macos")]
+mod assist;
+#[cfg(target_os = "macos")]
+mod assist_tab;
+#[cfg(target_os = "macos")]
 mod download;
 #[cfg(target_os = "macos")]
 mod history;

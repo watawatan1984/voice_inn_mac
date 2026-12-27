@@ -35,12 +35,15 @@ fn take(a: &'static App, dir: &std::path::Path, n: usize) -> bool {
             a.with_wizard(|w| w.go(a, n));
             a.with_wizard(|w| save(&w.win.window, dir, &format!("wizard-{n}")));
         }
-        7..=11 => a.with_settings(|s| {
+        7..=12 => a.with_settings(|s| {
             s.select_tab(n - 7);
+            if n == 11 {
+                s.assist.example(a);
+            }
             save(&s.win.window, dir, &format!("settings-{}", n - 7));
         }),
-        12 => a.with_history(|h| save(&h.win.window, dir, "history")),
-        13 => a.with_permissions(|p| save(&p.win.window, dir, "permissions")),
+        13 => a.with_history(|h| save(&h.win.window, dir, "history")),
+        14 => a.with_permissions(|p| save(&p.win.window, dir, "permissions")),
         _ => return false,
     }
     true
