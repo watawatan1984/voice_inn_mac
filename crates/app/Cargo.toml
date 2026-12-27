@@ -12,3 +12,16 @@ voice-in-core.workspace = true
 serde_json.workspace = true
 libc = "0.2"
 cpal = "0.18"
+block2 = "0.6"
+dispatch2 = "0.3"
+objc2 = "0.6"
+objc2-app-kit = "0.3"
+objc2-application-services = "0.3"
+objc2-core-foundation = "0.3"
+objc2-core-graphics = "0.3"
+objc2-foundation = "0.3"
+objc2-quartz-core = "0.3"
+
+[features]
+# Draws every window into image files; used by the tests only.
+snapshot = []

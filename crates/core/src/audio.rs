@@ -66,7 +66,11 @@ impl Resampler {
 }
 
 fn gcd(a: u32, b: u32) -> u32 {
-    if b == 0 { a } else { gcd(b, a % b) }
+    if b == 0 {
+        a
+    } else {
+        gcd(b, a % b)
+    }
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -187,8 +191,7 @@ impl Recording {
     /// Too short, or too quiet by both measures: the recording is dropped.
     pub fn is_silence(&self, r: &SilenceRule) -> bool {
         let s = &self.stats;
-        s.seconds < r.min_seconds
-            || (f64::from(s.peak) < r.peak && f64::from(s.rms) < r.energy)
+        s.seconds < r.min_seconds || (f64::from(s.peak) < r.peak && f64::from(s.rms) < r.energy)
     }
 
     /// macOS delivers pure zeros, not an error, while microphone access is denied.
@@ -246,12 +249,15 @@ mod tests {
 
     fn tone(rate: u32, hz: f64, secs: f64, amp: f64) -> Vec<f32> {
         let w = 2.0 * std::f64::consts::PI * hz / f64::from(rate);
-        (0..(f64::from(rate) * secs) as usize).map(|i| (amp * (w * i as f64).sin()) as f32).collect()
+        (0..(f64::from(rate) * secs) as usize)
+            .map(|i| (amp * (w * i as f64).sin()) as f32)
+            .collect()
     }
 
     fn rms(pcm: &[i16]) -> f64 {
         let mid = &pcm[pcm.len() / 4..pcm.len() * 3 / 4];
-        (mid.iter().map(|s| (f64::from(*s) / 32767.0).powi(2)).sum::<f64>() / mid.len() as f64).sqrt()
+        (mid.iter().map(|s| (f64::from(*s) / 32767.0).powi(2)).sum::<f64>() / mid.len() as f64)
+            .sqrt()
     }
 
     fn capture(rate: u32, data: &[f32], channels: u16, chunk: usize) -> Recording {

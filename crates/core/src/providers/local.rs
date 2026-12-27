@@ -76,7 +76,11 @@ impl Drop for LocalRun {
     }
 }
 
-pub(super) fn transcribe(job: &Job, pcm: &[i16], prepared: Option<LocalRun>) -> Result<Transcript, String> {
+pub(super) fn transcribe(
+    job: &Job,
+    pcm: &[i16],
+    prepared: Option<LocalRun>,
+) -> Result<Transcript, String> {
     let s = &job.local;
     if !s.helper.is_file() {
         return Err(job.msg("err_no_helper", &[]));

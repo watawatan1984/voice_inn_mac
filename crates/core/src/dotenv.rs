@@ -101,7 +101,8 @@ mod tests {
 
     #[test]
     fn reads_what_python_dotenv_reads() {
-        let s = "# c\nA=1\nexport B='two words'\nC=\"x\\ny\"\nD=v # note\nE=a#b\nF=\nbroken\n G = g \n";
+        let s =
+            "# c\nA=1\nexport B='two words'\nC=\"x\\ny\"\nD=v # note\nE=a#b\nF=\nbroken\n G = g \n";
         assert_eq!(get(s, "A").unwrap(), "1");
         assert_eq!(get(s, "B").unwrap(), "two words");
         assert_eq!(get(s, "C").unwrap(), "x\ny");

@@ -147,13 +147,19 @@ mod tests {
                     .and_then(|t| t.split('-').next()?.parse().ok())
                     .unwrap_or(0);
                 if head.starts_with("head") {
-                    let tag = sum.as_ref().map_or(String::new(), |t| format!("x-linked-etag: \"{t}\"\r\n"));
+                    let tag = sum
+                        .as_ref()
+                        .map_or(String::new(), |t| format!("x-linked-etag: \"{t}\"\r\n"));
                     let _ = write!(s, "HTTP/1.1 302 X\r\nLocation: /real\r\n{tag}Content-Length: 0\r\nConnection: close\r\n\r\n");
                     continue;
                 }
                 gets += 1;
                 let (code, rest) = if from > 0 { (206, &data[from..]) } else { (200, data) };
-                let _ = write!(s, "HTTP/1.1 {code} X\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", rest.len());
+                let _ = write!(
+                    s,
+                    "HTTP/1.1 {code} X\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    rest.len()
+                );
                 let end = if gets == 1 { rest.len() / 2 } else { rest.len() };
                 let _ = s.write_all(&rest[..end]);
             }

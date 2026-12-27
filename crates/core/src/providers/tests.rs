@@ -92,7 +92,8 @@ fn serve(
         if status == 0 {
             return;
         }
-        let _ = write!(stream, "HTTP/1.1 {status} X\r\nContent-Length: {}\r\n\r\n{text}", text.len());
+        let _ =
+            write!(stream, "HTTP/1.1 {status} X\r\nContent-Length: {}\r\n\r\n{text}", text.len());
     }
 }
 
@@ -109,7 +110,10 @@ fn job(name: &str, provider: &str, server: &str, settings: Value) -> Job {
 
 fn gemini_ok(text: &str) -> (u16, String) {
     let parts = json!([{"text": "thinking...", "thought": true}, {"text": text}]);
-    (200, json!({"candidates": [{"content": {"parts": parts}, "finishReason": "STOP"}]}).to_string())
+    (
+        200,
+        json!({"candidates": [{"content": {"parts": parts}, "finishReason": "STOP"}]}).to_string(),
+    )
 }
 
 fn groq_ok(text: &str) -> (u16, String) {
@@ -173,7 +177,10 @@ fn errors_say_what_to_do_and_never_show_the_key() {
         (e(429, "quota"), "利用上限"),
         (e(500, "boom g-secret"), "HTTP 500 boom ***"),
         (vec![(0, String::new()); 3], "接続できません"),
-        (vec![(200, json!({"promptFeedback": {"blockReason": "SAFETY"}}).to_string())], "内容を理由に"),
+        (
+            vec![(200, json!({"promptFeedback": {"blockReason": "SAFETY"}}).to_string())],
+            "内容を理由に",
+        ),
     ] {
         let s = Server::new(replies);
         let err = run(&job("e", "gemini", &s.base, json!({}))).unwrap_err();

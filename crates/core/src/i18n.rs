@@ -1,13 +1,8 @@
 //! UI text. Carried over from the Python version's `const.py`; keys missing in a
 //! language fall back to English, as before.
 
-pub const LANGUAGES: [(&str, &str); 5] = [
-    ("日本語", "ja"),
-    ("English", "en"),
-    ("Français", "fr"),
-    ("Español", "es"),
-    ("한국어", "ko"),
-];
+pub const LANGUAGES: [(&str, &str); 5] =
+    [("日本語", "ja"), ("English", "en"), ("Français", "fr"), ("Español", "es"), ("한국어", "ko")];
 
 /// Looks a key up and fills `{name}` placeholders.
 pub fn t(lang: &str, key: &str, args: &[(&str, &str)]) -> String {
