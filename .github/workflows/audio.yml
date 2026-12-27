@@ -1,9 +1,11 @@
 name: audio
 on: {push: {branches: [audio-probe]}}
+concurrency: {group: audio, cancel-in-progress: true}
 permissions: {contents: read}
 jobs:
   a:
-    runs-on: macos-latest
+    runs-on: {push: {branches: [audio-probe]}}
+concurrency: {group: audio, cancel-in-progress: true}
     timeout-minutes: 8
     steps:
       - uses: actions/checkout@v5
