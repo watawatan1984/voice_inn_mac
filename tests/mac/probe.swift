@@ -79,6 +79,23 @@ func choose(_ pid: pid_t, _ text: String) {
     fail("the menu did not open")
 }
 
+// Everything in the app's windows: the element, what it is, and its text
+func parts(_ pid: pid_t) -> [(AXUIElement, String, String)] {
+    var found: [(AXUIElement, String, String)] = []
+    func get(_ e: AXUIElement, _ a: String) -> CFTypeRef? {
+        var v: CFTypeRef?
+        return AXUIElementCopyAttributeValue(e, a as CFString, &v) == .success ? v : nil
+    }
+    func walk(_ e: AXUIElement, _ depth: Int) {
+        let role = get(e, kAXRoleAttribute) as? String ?? ""
+        let text = [kAXTitleAttribute, kAXValueAttribute].compactMap { get(e, $0) as? String }.first { !$0.isEmpty }
+        found.append((e, role, text ?? ""))
+        if depth > 0 { for c in get(e, kAXChildrenAttribute) as? [AXUIElement] ?? [] { walk(c, depth - 1) } }
+    }
+    for w in get(AXUIElementCreateApplication(pid), kAXWindowsAttribute) as? [AXUIElement] ?? [] { walk(w, 8) }
+    return found
+}
+
 let a = CommandLine.arguments
 switch a[1] {
 case "down": press(CGKeyCode(a[2])!, true)
@@ -113,6 +130,13 @@ case "command":  // KEYCODE, with Command
         e.post(tap: .cghidEventTap)
         usleep(50_000)
     }
+case "press":  // PID TITLE: a button in one of the app's windows
+    guard let b = parts(pid_t(a[2])!).first(where: { $0.1 == kAXButtonRole && $0.2 == a[3] }) else {
+        fail("no such button: \(parts(pid_t(a[2])!).filter { $0.1 == kAXButtonRole }.map { $0.2 })")
+    }
+    AXUIElementPerformAction(b.0, kAXPressAction as CFString)
+case "words":  // PID: all the text in the app's windows
+    for p in parts(pid_t(a[2])!) where !p.2.isEmpty { print(p.2) }
 case "titles":  // PID: of its windows
     var v: CFTypeRef?
     AXUIElementCopyAttributeValue(AXUIElementCreateApplication(pid_t(a[2])!), kAXWindowsAttribute as CFString, &v)

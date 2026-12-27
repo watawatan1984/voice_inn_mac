@@ -71,6 +71,16 @@ echo "NVIDIA_MODEL='openai/gpt-oss-20b'" >>"$T/config/voice-in/.env"; stop_app
 set_json 's["polish"]["provider"] = "nvidia"'; launch; front $TE; speak 1.5; sleep 1.5
 check "with the model of the user's choice" 'python3 -c "import json; b=json.load(open(\"$T/mock/asked\")); assert b[\"model\"] == \"openai/gpt-oss-20b\""'
 
+echo "== The settings window"
+cp "$T/config/voice-in/.env" "$T/env-before"; "$P" menu "$(app_pid)" "設定..." >/dev/null; sleep 1.5
+"$P" press "$(app_pid)" "保存して試す"; sleep 3; "$P" words "$(app_pid)" >"$T/words"; grep -E "✅|❌" "$T/words"
+check "what was chosen is tried out" 'grep -q "✅ 文字起こし（Groq）" "$T/words" && grep -q "✅ 文章の整形（NVIDIA）: 貼り付けテスト" "$T/words"'
+screencapture -x "$T/tried.png" && show "$T/tried.png"
+check "saving loses no key and no model" 'cmp "$T/config/voice-in/.env" "$T/env-before"'
+"$P" press "$(app_pid)" OK; echo 401 >"$T/mock/mode"; sleep 0.5; "$P" press "$(app_pid)" "保存して試す"; sleep 2.5; "$P" words "$(app_pid)" >"$T/words"; grep -E "✅|❌" "$T/words"
+check "and a wrong key is told for each of them" 'grep -q "❌ 文字起こし（Groq）: .*正しくありません" "$T/words" && grep -q "❌ 文章の整形（NVIDIA）: .*正しくありません" "$T/words"'
+echo ok >"$T/mock/mode"
+
 echo "== Whoever polishes fails"
 for mode in polish-500 polish-404 ok; do
   echo $mode >"$T/mock/mode"; start_app nvidia; [ $mode != ok ] || { sed -i '' /NVIDIA_API_KEY/d "$T/config/voice-in/.env"; stop_app; launch; }
