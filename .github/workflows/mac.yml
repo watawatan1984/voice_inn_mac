@@ -67,13 +67,12 @@ jobs:
           pgrep -fl "/Applications/Voice In.app/Contents/MacOS/voice-in"
 
   more:
+    if: inputs.everything
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - {os: macos-latest, script: tests/compare/versions.sh}
-          - {os: xcode-27, script: tests/mac/local.sh}
-    runs-on: ${{ matrix.os }}
+        script: [tests/mac/local.sh, tests/compare/compare.sh, tests/compare/versions.sh]
+    runs-on: macos-latest
     timeout-minutes: 40
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
@@ -88,6 +87,6 @@ jobs:
           path: |
             ~/.cargo/registry
             target
-          key: release-${{ matrix.os }}-${{ hashFiles('Cargo.lock') }}
+          key: release-macos-latest-${{ hashFiles('Cargo.lock') }}
       - run: scripts/build-app.sh
       - run: ${{ matrix.script }}
