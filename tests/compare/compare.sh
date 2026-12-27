@@ -14,7 +14,7 @@ python3 -m venv "$T/venv"
 PY="$T/venv/bin/python"; "$PY" --version
 
 build_probe; audio_loopback; start_mock; mkfifo "$PIPE"
-for s in kTCCServiceMicrophone kTCCServiceListenEvent kTCCServiceAccessibility kTCCServicePostEvent; do grant $s; done
+grant_all
 sw_vers -productVersion; sysctl -n machdep.cpu.brand_string hw.memsize
 export AI_PROVIDER=gemini GEMINI_API_KEY=test GEMINI_MODEL=gemini-3.6-flash GOOGLE_GEMINI_BASE_URL=http://127.0.0.1:8765 KEY_PIPE="$PIPE"
 

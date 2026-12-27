@@ -40,12 +40,25 @@ tcc() {
 grant() {
   tcc "INSERT OR REPLACE INTO access (service,client,client_type,auth_value,auth_reason,auth_version,indirect_object_identifier_type,indirect_object_identifier,flags) VALUES ('$1','$ID',0,2,4,1,0,'UNUSED',0);"
 }
+grant_all() {
+  for s in kTCCServiceMicrophone kTCCServiceListenEvent kTCCServiceAccessibility kTCCServicePostEvent; do grant $s; done
+  sudo killall tccd; sleep 1
+  sudo sqlite3 "$HOME/Library/Application Support/com.apple.TCC/TCC.db" "select service,auth_value from access where client='$ID'"
+}
+# On macOS 27 the row above does not count for the microphone, so this answers
+# the question the way a person would: with a click on "Allow".
+allow_mic() {
+  [ "$(sw_vers -productVersion | cut -d. -f1)" -ge 27 ] || return 0
+  "$P" down 58 >/dev/null; sleep 2.5; "$P" up 58 >/dev/null
+  "$P" drag 571 355 0 0; sleep 6
+  screencapture -x "$T/allowed.png" && show "$T/allowed.png"
+}
 revoke() { tcc "DELETE FROM access WHERE service='$1' AND client='$ID';"; }
 
 start_mock() {
   mkdir -p "$T/mock"; echo ok >"$T/mock/mode"; : >"$T/mock/log"
   python3 tests/mac/mock_server.py 8765 "$T/mock" & MOCK=$!
-  sleep 1
+  for _ in $(seq 60); do curl -s -o /dev/null http://127.0.0.1:8765/ && break; sleep 0.5; done
 }
 
 app_pid() { pgrep -x voice-in | head -1; }

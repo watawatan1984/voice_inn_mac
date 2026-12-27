@@ -4,7 +4,7 @@ usage: mock_server.py PORT DIR
 DIR/mode:  ok | 401 | slow
 DIR/log:   one line per request: time in ms, path, seconds of audio, its level
 """
-import array, base64, json, math, os, re, sys, time
+import array, base64, json, math, os, socketserver, sys, time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 port, out = int(sys.argv[1]), sys.argv[2]
@@ -70,4 +70,11 @@ class H(BaseHTTPRequestHandler):
         self.answer(200, json.dumps({"candidates": [{"content": {"role": "model", "parts": [{"text": text}]}, "finishReason": "STOP"}]}))
 
 
-ThreadingHTTPServer(("127.0.0.1", port), H).serve_forever()
+class Server(ThreadingHTTPServer):
+    def server_bind(self):
+        # The usual one looks up this machine's name, which can take a minute.
+        socketserver.TCPServer.server_bind(self)
+        self.server_name, self.server_port = "localhost", port
+
+
+Server(("127.0.0.1", port), H).serve_forever()

@@ -4,7 +4,14 @@
 
 [voice-inn-linux](https://github.com/watawatan1984/voice-inn-linux)（Python 版）の動きをそのままに、Rust と macOS の標準部品だけで作り直しました。
 
-@@MEASURED@@
+| | Python 版 | この版 |
+| --- | --- | --- |
+| 待機中のメモリ | 73 MB | **11 MB** |
+| 起動 | 1.6 秒 | **0.2 秒** |
+| キーを離したあと、アプリ自身が使う時間 | 0.3 〜 1.3 秒 | **0.05 秒** |
+| ディスク | 683 MB と Python | **5.3 MB** |
+
+同じ Mac（GitHub Actions の M1 仮想マシン）で測った値です。AI の返事を待つ時間は含みません。[測り方と詳しい結果](docs/MEASUREMENTS.md)
 
 ## 使い方
 
@@ -59,9 +66,9 @@ scripts/build-app.sh --install
 | --- | --- | --- |
 | Gemini | Google | [API キー](https://aistudio.google.com/apikey) |
 | Groq | Groq | [API キー](https://console.groq.com/keys) |
-| Local | どこにも送らない | モデルのダウンロード（最初の設定で約1.1GB） |
+| Local | どこにも送らない | モデルのダウンロード（最初の設定で約0.6GB） |
 
-Local は録音のたびにモデルを読み込み、終わるとメモリを全部返します。メモリ 8GB の MacBook Air では、モデルサイズを `large-v3-turbo`（約0.6GB）か `small`（約0.2GB）にすると軽くなります。
+Local は録音のたびにモデルを読み込み、終わるとメモリを全部返します。最初の設定は `large-v3-turbo` で、認識している間だけ約1.2GBを使います。`small` にすると約0.7GBで済みますが、専門用語の聞き取りは落ちます。
 
 ## Python 版から移るとき
 

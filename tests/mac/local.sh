@@ -7,7 +7,7 @@ URL=https://huggingface.co/ggerganov/whisper.cpp/resolve/main
 TE=com.apple.TextEdit
 HINT="あなたは一流のプロの文字起こし専門家です。音声入力による日本語の文字起こしです。"
 build_probe; audio_loopback; start_mock
-for s in kTCCServiceMicrophone kTCCServiceListenEvent kTCCServiceAccessibility kTCCServicePostEvent; do grant $s; done
+grant_all
 afconvert -f WAVE -d LEI16@16000 -c 1 "$T/voice.aiff" "$T/voice.wav"
 python3 -c "import wave,sys; w=wave.open('$T/voice.wav'); open('$T/voice.pcm','wb').write(w.readframes(w.getnframes()))"
 

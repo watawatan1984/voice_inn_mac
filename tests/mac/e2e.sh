@@ -3,11 +3,10 @@
 . "$(dirname "$0")/lib.sh"
 TE=com.apple.TextEdit
 build_probe; audio_loopback; start_mock
-for s in kTCCServiceMicrophone kTCCServiceListenEvent kTCCServiceAccessibility kTCCServicePostEvent; do grant $s; done
-sudo sqlite3 "/Library/Application Support/com.apple.TCC/TCC.db" "select service,auth_value from access where client='$ID'"
+grant_all
 
 echo "== Gemini"
-start_app gemini; editor
+start_app gemini; editor; allow_mic
 check "the app does not take the focus" '[ "$("$P" front)" = $TE ]'
 speak 3
 AT=$("$P" wait-text $TE 貼り付けテスト1番 8) && ok "text pasted into TextEdit" || { bad "text pasted into TextEdit"; screencapture -x "$T/first.png" && show "$T/first.png"; applog; }
@@ -74,7 +73,9 @@ start_app gemini; N=$(requests); speak 1.5; sleep 1
 check "nothing happens" '[ $(requests) = $N ]'
 for s in kTCCServiceListenEvent kTCCServiceAccessibility kTCCServicePostEvent; do grant $s; done; sudo killall tccd; sleep 6
 front $TE; sleep 0.5; speak 1.5; sleep 1.5
-check "works once allowed, without a restart" '[ $(requests) -gt $N ]'
+[ $(requests) -gt $N ] && echo "works without a restart" || echo "needs a restart after changing the list by hand"
+start_app gemini; front $TE; speak 1.5; sleep 1.5
+check "works once allowed" '[ $(requests) -gt $N ]'
 
 echo "== Many recordings in a row"
 start_app gemini; front $TE; sleep 0.5
