@@ -1,6 +1,7 @@
 use super::{base_url, timeout_for, Http, Job};
 use crate::audio;
 use crate::config::Config;
+use crate::context::echoes;
 use crate::models::GROQ_REFINE;
 use crate::session::Transcript;
 use serde_json::{json, Value};
@@ -16,23 +17,26 @@ pub fn base(cfg: &Config) -> String {
 pub fn transcribe(job: &Job, http: &Http, pcm: &[i16]) -> Result<Transcript, String> {
     let auth = format!("Bearer {}", job.key()?);
     let kind = format!("multipart/form-data; boundary={BOUNDARY}");
-    let reply = http
-        .post(
-            &job.base,
-            "/openai/v1/audio/transcriptions",
-            &[("Authorization", &auth), ("Content-Type", &kind)],
-            &form(job, pcm),
-            timeout_for(pcm),
-        )
-        .map_err(|e| job.http_error(e))?;
-    if reply.status != 200 {
-        return Err(job.api_error(&reply));
+    let listen = |hint: &str| {
+        let headers = [("Authorization", auth.as_str()), ("Content-Type", kind.as_str())];
+        let path = "/openai/v1/audio/transcriptions";
+        let reply = http
+            .post(&job.base, path, &headers, &form(job, pcm, hint), timeout_for(pcm))
+            .map_err(|e| job.http_error(e))?;
+        if reply.status == 200 {
+            Ok(reply.body.trim().to_string())
+        } else {
+            Err(job.api_error(&reply))
+        }
+    };
+    let mut raw = listen(&job.prompts.whisper)?;
+    if echoes(&raw, &job.prompts.whisper) {
+        raw = listen("")?;
     }
-    let raw = reply.body.trim();
-    // Given near-silence, Whisper sometimes repeats its hint.
-    if raw.is_empty() || raw == job.prompts.whisper.trim() {
+    if raw.is_empty() {
         return Ok(Transcript::default());
     }
+    let raw = raw.as_str();
     let mut note = None;
     let mut refined = refine(job, http, &auth, raw, &job.groq_refine);
     if matches!(refined, Err(Some(404 | 400))) && job.groq_refine != GROQ_REFINE {
@@ -48,13 +52,13 @@ pub fn transcribe(job: &Job, http: &Http, pcm: &[i16]) -> Result<Transcript, Str
     })
 }
 
-fn form(job: &Job, pcm: &[i16]) -> Vec<u8> {
+fn form(job: &Job, pcm: &[i16], hint: &str) -> Vec<u8> {
     let mut b = Vec::with_capacity(pcm.len() * 2 + 2048);
     let fields = [
         ("model", job.groq_whisper.as_str()),
         ("language", "ja"),
         ("temperature", "0"),
-        ("prompt", job.prompts.whisper.as_str()),
+        ("prompt", hint),
         ("response_format", "text"),
     ];
     for (name, value) in fields {

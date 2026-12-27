@@ -125,7 +125,7 @@ impl SettingsWindow {
         let local_size = p.popup(
             &label("label_local_model_size"),
             &LOCAL_SIZES.map(String::from),
-            position(&LOCAL_SIZES, &local["model_size"].as_str().unwrap_or("large-v3")),
+            position(&LOCAL_SIZES, &local["model_size"].as_str().unwrap_or("large-v3-turbo")),
         );
         let local_device = p.popup(
             &label("label_local_device"),

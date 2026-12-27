@@ -103,6 +103,19 @@ pub fn detected_app_change(settings: &Value, w: &Window) -> Option<Value> {
     Some(json!({ "detected_apps": apps }))
 }
 
+/// Whether Whisper repeated its hint instead of what was said, which it does
+/// when the sound is faint: most of the text's neighbouring letters then stand
+/// next to each other in the hint too.
+pub fn echoes(text: &str, hint: &str) -> bool {
+    let pairs = |s: &str| -> Vec<(char, char)> {
+        let c: Vec<char> = s.chars().filter(|c| c.is_alphanumeric()).collect();
+        c.windows(2).map(|w| (w[0], w[1])).collect()
+    };
+    let (text, hint) = (pairs(text), pairs(hint));
+    let known = text.iter().filter(|p| hint.contains(p)).count();
+    text.len() >= 2 && known * 5 >= text.len() * 4
+}
+
 /// Applies the user's dictionary in the order it was written.
 pub fn apply_dictionary(text: &str, dictionary: &[(String, String)]) -> String {
     dictionary.iter().fold(text.to_string(), |t, (from, to)| t.replace(from, to))
@@ -164,5 +177,17 @@ mod tests {
     fn dictionary_runs_in_order() {
         let d = vec![("a".into(), "b".into()), ("b".into(), "c".into())];
         assert_eq!(apply_dictionary("ab", &d), "cc");
+    }
+
+    #[test]
+    fn notices_a_repeated_hint() {
+        let hint =
+            "あなたは一流のプロの文字起こし専門家です。音声入力による日本語の文字起こしです。";
+        assert!(echoes(hint, hint));
+        assert!(echoes("音声入力による日本語の文字起こし専門家です。", hint));
+        assert!(!echoes("Pythonでスクリプトを書いて、GitHubにプッシュしてください。", hint));
+        assert!(!echoes("今日は音声入力のテストをしています。", hint));
+        assert!(!echoes("", hint));
+        assert!(!echoes("こんにちは", ""));
     }
 }

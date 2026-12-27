@@ -20,7 +20,7 @@ pub struct LocalModel {
 
 impl LocalModel {
     pub fn new(size: &str, compute: &str) -> Self {
-        let size = if LOCAL_SIZES.contains(&size) { size } else { "large-v3" };
+        let size = if LOCAL_SIZES.contains(&size) { size } else { "large-v3-turbo" };
         let quant = match (compute, size) {
             ("float16", _) => "",
             (_, "tiny" | "base" | "small") => "-q5_1",
@@ -43,6 +43,6 @@ mod tests {
         assert_eq!(LocalModel::new("large-v3", "int8").file, "ggml-large-v3-q5_0.bin");
         assert_eq!(LocalModel::new("large-v3", "float16").file, "ggml-large-v3.bin");
         assert_eq!(LocalModel::new("small", "int8_float16").file, "ggml-small-q5_1.bin");
-        assert_eq!(LocalModel::new("../../x", "int8").file, "ggml-large-v3-q5_0.bin");
+        assert_eq!(LocalModel::new("../../x", "int8").file, "ggml-large-v3-turbo-q5_0.bin");
     }
 }

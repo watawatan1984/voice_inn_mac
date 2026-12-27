@@ -243,11 +243,21 @@ fn groq_keeps_the_words_when_refining_fails() {
 }
 
 #[test]
-fn groq_ignores_an_echoed_hint() {
-    let s = Server::new(vec![(200, "ヒント".into())]);
-    let j = job("q4", "groq", &s.base, json!({"prompts": {"groq_whisper_prompt": "ヒント"}}));
+fn groq_listens_again_without_an_echoed_hint() {
+    let hint = json!({"prompts": {"groq_whisper_prompt": "音声入力の文字起こしです。"}});
+    let s = Server::new(vec![
+        (200, "文字起こしです。".into()),
+        (200, "やあ".into()),
+        groq_ok("やあ。"),
+    ]);
+    let j = job("q4", "groq", &s.base, hint.clone());
+    assert_eq!(run(&j).unwrap().text, "やあ。");
+    assert_eq!(s.seen().len(), 3);
+
+    let s = Server::new(vec![(200, "音声入力の文字起こしです。".into()), (200, String::new())]);
+    let j = job("q5", "groq", &s.base, hint);
     assert_eq!(run(&j).unwrap(), Transcript::default());
-    assert_eq!(s.seen().len(), 1, "nothing to refine");
+    assert_eq!(s.seen().len(), 2, "nothing to refine");
 }
 
 #[test]

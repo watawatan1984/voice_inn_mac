@@ -1371,6 +1371,7 @@ dependencies = [
  "rustls",
  "sha2",
  "ureq",
+ "voice-in-core",
  "whisper-rs",
 ]
 

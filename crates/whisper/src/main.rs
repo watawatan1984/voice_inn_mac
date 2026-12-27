@@ -11,8 +11,10 @@ mod download;
 
 use std::io::Read;
 use std::process::ExitCode;
+use voice_in_core::context::echoes;
 use whisper_rs::{
     install_logging_hooks, FullParams, SamplingStrategy, WhisperContext, WhisperContextParameters,
+    WhisperState,
 };
 
 fn main() -> ExitCode {
@@ -64,25 +66,41 @@ fn transcribe(args: &[&str]) -> Result<(), String> {
         pcm.resize(least, 0.0);
     }
 
+    let mut text = recognize(&mut state, &pcm, gpu, language, &prompt)?;
+    if echoes(&text, &prompt) {
+        // The model repeated the hint instead of listening. Without the hint it
+        // has nothing to repeat.
+        text = recognize(&mut state, &pcm, gpu, language, "")?;
+    }
+    println!("{text}");
+    Ok(())
+}
+
+fn recognize(
+    state: &mut WhisperState,
+    pcm: &[f32],
+    gpu: bool,
+    language: &str,
+    prompt: &str,
+) -> Result<String, String> {
     let mut p = FullParams::new(SamplingStrategy::BeamSearch { beam_size: 5, patience: -1.0 });
     let cores = std::thread::available_parallelism().map_or(4, |n| n.get());
     p.set_n_threads(cores.min(if gpu { 4 } else { 8 }) as i32);
     p.set_language(Some(language));
     p.set_temperature(0.0);
     if !prompt.trim().is_empty() {
-        p.set_initial_prompt(&prompt);
+        p.set_initial_prompt(prompt);
     }
     p.set_print_progress(false);
     p.set_print_realtime(false);
     p.set_print_special(false);
     p.set_print_timestamps(false);
-    state.full(p, &pcm).map_err(|e| format!("recognition failed: {e}"))?;
+    state.full(p, pcm).map_err(|e| format!("recognition failed: {e}"))?;
 
     let mut text = Vec::new();
     for s in state.as_iter() {
         // A character can be split between two segments, so join bytes first.
         text.extend_from_slice(s.to_bytes().map_err(|e| e.to_string())?);
     }
-    println!("{}", String::from_utf8_lossy(&text).trim());
-    Ok(())
+    Ok(String::from_utf8_lossy(&text).trim().to_string())
 }

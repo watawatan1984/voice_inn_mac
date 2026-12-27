@@ -279,7 +279,7 @@ impl Config {
     pub fn local_model(&self) -> models::LocalModel {
         let l = &self.settings["local"];
         models::LocalModel::new(
-            l["model_size"].as_str().unwrap_or("large-v3"),
+            l["model_size"].as_str().unwrap_or("large-v3-turbo"),
             l["compute_type"].as_str().unwrap_or("int8"),
         )
     }
