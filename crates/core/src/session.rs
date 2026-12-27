@@ -16,10 +16,23 @@ pub enum Status {
     Error,
 }
 
+/// What becomes of the text.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Use {
+    /// What was said, to be typed for the user.
+    #[default]
+    Dictated,
+    /// Written by the AI on request.
+    Written,
+    /// Not for typing: it says what was done.
+    Told,
+}
+
 /// What an engine produced.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Transcript {
     pub text: String,
+    pub used_for: Use,
     /// Something the user should know although it worked.
     pub note: Option<String>,
 }
@@ -66,6 +79,8 @@ pub struct Session {
     generation: u64,
     /// The key is up, and the recording is on its way.
     stopping: bool,
+    /// The recording is on its way, but nobody wants it any more.
+    cancelled: bool,
 }
 
 impl Default for Session {
@@ -76,7 +91,7 @@ impl Default for Session {
 
 impl Session {
     pub const fn new() -> Self {
-        Self { status: Status::Idle, generation: 0, stopping: false }
+        Self { status: Status::Idle, generation: 0, stopping: false, cancelled: false }
     }
 
     pub fn status(&self) -> Status {
@@ -87,12 +102,18 @@ impl Session {
         self.status = status;
         self.generation += 1;
         self.stopping = false;
+        self.cancelled = false;
         host.show(status);
     }
 
-    /// `false` while the previous recording is still being dealt with.
+    /// Whether the previous recording is still being dealt with.
+    pub fn is_busy(&self) -> bool {
+        matches!(self.status, Status::Recording | Status::Processing)
+    }
+
+    /// `false` when busy.
     pub fn press(&mut self, host: &mut dyn Host) -> bool {
-        if matches!(self.status, Status::Recording | Status::Processing) {
+        if self.is_busy() {
             return false;
         }
         host.start_recording();
@@ -110,11 +131,19 @@ impl Session {
         host.schedule(HANDOVER_MS, Timer::Stuck, self.generation);
     }
 
+    /// Ends the recording and throws it away.
+    pub fn cancel(&mut self, host: &mut dyn Host) {
+        if self.status == Status::Recording && !self.stopping {
+            self.cancelled = true;
+            self.release(host);
+        }
+    }
+
     pub fn recorded(&mut self, host: &mut dyn Host, take: u64, recording: Recording) {
         if !self.stopping || take != self.generation {
             return;
         }
-        if recording.is_silence(&host.silence_rule()) {
+        if self.cancelled || recording.is_silence(&host.silence_rule()) {
             host.discard(&recording);
             self.enter(host, Status::Idle);
             return;
@@ -246,7 +275,7 @@ mod tests {
     }
 
     fn text(s: &str) -> Result<Transcript, String> {
-        Ok(Transcript { text: s.into(), note: None })
+        Ok(Transcript { text: s.into(), ..Default::default() })
     }
 
     #[test]
@@ -343,5 +372,21 @@ mod tests {
         let (t, g) = *h.timers.last().unwrap();
         s.timer(&mut h, t, g);
         assert_eq!(s.status(), Status::Processing);
+    }
+
+    #[test]
+    fn a_cancelled_recording_is_thrown_away_and_the_next_one_counts() {
+        let (mut s, mut h) = (Session::new(), Fake::default());
+        s.cancel(&mut h);
+        assert!(s.press(&mut h) && s.is_busy());
+        s.cancel(&mut h);
+        s.cancel(&mut h);
+        hand_over(&mut s, &mut h);
+        assert_eq!(h.log(), "start,Recording,stop,discard,Idle");
+        assert!(!s.is_busy() && s.press(&mut h));
+        release(&mut s, &mut h);
+        assert_eq!(h.log(), "start,Recording,stop,Processing,transcribe");
+        s.cancel(&mut h);
+        assert_eq!(h.log(), "");
     }
 }

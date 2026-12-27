@@ -6,7 +6,7 @@ on:
   workflow_dispatch:
     inputs:
       everything:
-        description: "ローカル認識のテストと、Python版との比較も行う"
+        description: "ローカル認識のテスト、画面の絵、Python版との比較、アシストモードの測定も行う"
         type: boolean
         default: false
 permissions:
@@ -39,7 +39,7 @@ jobs:
       matrix:
         os: [macos-latest, xcode-27, macos-15-intel]
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 30
+    timeout-minutes: 40
     steps:
       - uses: actions/checkout@v5
       - uses: actions/cache@v5
@@ -51,6 +51,8 @@ jobs:
       - run: scripts/build-app.sh
       - run: tests/mac/e2e.sh
         timeout-minutes: 8
+      - run: tests/mac/assist.sh
+        timeout-minutes: 12
       - name: The install command from the README
         run: |
           scripts/build-app.sh --install
@@ -62,7 +64,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        script: [tests/mac/local.sh, tests/compare/compare.sh]
+        script: [tests/mac/local.sh, tests/mac/windows.sh, tests/compare/compare.sh, tests/compare/assist.sh]
     runs-on: macos-latest
     timeout-minutes: 40
     steps:

@@ -7,7 +7,7 @@ import CoreAudio
 func ms() -> Int { Int(Date().timeIntervalSince1970 * 1000) }
 func fail(_ s: String) -> Never { FileHandle.standardError.write((s + "\n").data(using: .utf8)!); exit(1) }
 
-let masks: [CGKeyCode: UInt64] = [58: 0x80020, 61: 0x80040, 59: 0x40001, 62: 0x42000]
+let masks: [CGKeyCode: UInt64] = [58: 0x80020, 61: 0x80040, 59: 0x40001, 62: 0x42000, 54: 0x100010]
 
 func key(_ code: CGKeyCode, _ down: Bool) {
     let e = CGEvent(keyboardEventSource: CGEventSource(stateID: .hidSystemState), virtualKey: code, keyDown: down)!
@@ -42,7 +42,8 @@ func press(_ code: CGKeyCode, _ down: Bool) {
         let sent = ms()
         key(code, down)
         while ms() < sent + 1000 {
-            if CGEventSource.flagsState(.combinedSessionState).contains(.maskAlternate) == down { print(sent); return }
+            let general = CGEventFlags(rawValue: masks[code]! & 0xffff0000)
+            if CGEventSource.flagsState(.combinedSessionState).contains(general) == down { print(sent); return }
             usleep(1000)
         }
         FileHandle.standardError.write("the system did not take the key; sending it again\n".data(using: .utf8)!)
@@ -50,10 +51,66 @@ func press(_ code: CGKeyCode, _ down: Bool) {
     fail("the key does not work")
 }
 
+// Opens the app's menu in the menu bar and chooses the first item with this text.
+func choose(_ pid: pid_t, _ text: String) {
+    let app = AXUIElementCreateApplication(pid)
+    func get(_ e: AXUIElement, _ a: String) -> CFTypeRef? {
+        var v: CFTypeRef?
+        return AXUIElementCopyAttributeValue(e, a as CFString, &v) == .success ? v : nil
+    }
+    func children(_ e: AXUIElement) -> [AXUIElement] { get(e, kAXChildrenAttribute) as? [AXUIElement] ?? [] }
+    guard let bar = get(app, "AXExtrasMenuBar"), let icon = children(bar as! AXUIElement).first else { fail("no menu bar icon") }
+    // Pressing it returns only once the menu is closed again, so do it on the side.
+    DispatchQueue.global().async { AXUIElementPerformAction(icon, kAXPressAction as CFString) }
+    let end = ms() + 5000
+    while ms() < end {
+        usleep(200_000)
+        for menu in children(icon) {
+            let items = children(menu).map { ($0, get($0, kAXTitleAttribute) as? String ?? "") }
+            if let i = items.first(where: { $0.1.contains(text) }) {
+                AXUIElementPerformAction(i.0, kAXPressAction as CFString)
+                print(i.1); return
+            }
+            if !items.isEmpty { fail("not in the menu: \(items.map { $0.1 })") }
+        }
+    }
+    fail("the menu did not open")
+}
+
 let a = CommandLine.arguments
 switch a[1] {
 case "down": press(CGKeyCode(a[2])!, true)
 case "up": press(CGKeyCode(a[2])!, false)
+case "menu": choose(pid_t(a[2])!, a[3])
+case "pick":  // PID TEXT: clicks this item of the menu the app has opened anywhere
+    let end = ms() + 5000
+    while ms() < end {
+        usleep(200_000)
+        let all = CGWindowListCopyWindowInfo([.optionOnScreenOnly], kCGNullWindowID) as? [[String: Any]] ?? []
+        for w in all where w[kCGWindowOwnerPID as String] as? Int == Int(a[2])! && w[kCGWindowLayer as String] as? Int == 101 {
+            let b = w[kCGWindowBounds as String] as? [String: Double] ?? [:]
+            for y in stride(from: b["Y"]! + 4, to: b["Y"]! + b["Height"]!, by: 6) {
+                let p = CGPoint(x: b["X"]! + 40, y: y)
+                var e: AXUIElement?, title: CFTypeRef?
+                AXUIElementCopyElementAtPosition(AXUIElementCreateSystemWide(), Float(p.x), Float(p.y), &e)
+                if let e { AXUIElementCopyAttributeValue(e, kAXTitleAttribute as CFString, &title) }
+                guard let t = title as? String, t.contains(a[3]) else { continue }
+                for k in [CGEventType.mouseMoved, .leftMouseDown, .leftMouseUp] {
+                    CGEvent(mouseEventSource: nil, mouseType: k, mouseCursorPosition: p, mouseButton: .left)!.post(tap: .cghidEventTap)
+                    usleep(100_000)
+                }
+                print(t); exit(0)
+            }
+        }
+    }
+    fail("no such menu item")
+case "command":  // KEYCODE, with Command
+    for d in [true, false] {
+        let e = CGEvent(keyboardEventSource: CGEventSource(stateID: .hidSystemState), virtualKey: CGKeyCode(a[2])!, keyDown: d)!
+        e.flags = CGEventFlags(rawValue: masks[54]!)
+        e.post(tap: .cghidEventTap)
+        usleep(50_000)
+    }
 case "front": print(NSWorkspace.shared.frontmostApplication?.bundleIdentifier ?? "-")
 case "text": print(text(of: a[2]))
 case "wait-text":  // BUNDLE NEEDLE SECONDS: prints the time the text was there

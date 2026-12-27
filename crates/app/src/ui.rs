@@ -111,6 +111,8 @@ define_class!(
 pub struct Rows {
     rows: RefCell<Vec<Vec<String>>>,
     editable: bool,
+    /// Columns that cannot be edited although the table can.
+    locked: RefCell<Vec<usize>>,
     on_select: RefCell<Option<Handler>>,
 }
 
@@ -163,8 +165,9 @@ define_class!(
 
     unsafe impl NSTableViewDelegate for RowSource {
         #[unsafe(method(tableView:shouldEditTableColumn:row:))]
-        fn should_edit(&self, _: &NSTableView, _: Option<&NSTableColumn>, _: NSInteger) -> bool {
-            self.ivars().editable
+        fn should_edit(&self, _: &NSTableView, c: Option<&NSTableColumn>, _: NSInteger) -> bool {
+            let locked = self.ivars().locked.borrow();
+            self.ivars().editable && !c.and_then(index).is_some_and(|c| locked.contains(&c))
         }
 
         #[unsafe(method(tableViewSelectionDidChange:))]
@@ -710,6 +713,10 @@ impl TextArea {
     pub fn value(&self) -> String {
         self.text.string().to_string()
     }
+
+    pub fn enable(&self, on: bool) {
+        self.text.setEditable(on);
+    }
 }
 
 #[derive(Clone)]
@@ -729,6 +736,7 @@ impl Table {
         let source = RowSource::alloc(mtm).set_ivars(Rows {
             rows: RefCell::default(),
             editable,
+            locked: RefCell::default(),
             on_select: RefCell::default(),
         });
         // SAFETY: NSObject's init.
@@ -792,23 +800,53 @@ impl Table {
         rows.push(vec![String::new(); columns]);
         let last = rows.len() - 1;
         self.set_rows(rows);
-        self.select(last);
-        self.table.editColumn_row_withEvent_select(0, last as NSInteger, None, true);
+        self.edit(last);
+    }
+
+    /// Starts typing in the first column of a row.
+    pub fn edit(&self, row: usize) {
+        self.select(row);
+        self.table.editColumn_row_withEvent_select(0, row as NSInteger, None, true);
+    }
+
+    pub fn lock(&self, columns: &[usize]) {
+        *self.source.ivars().locked.borrow_mut() = columns.to_vec();
+    }
+
+    /// Changes one cell without disturbing the selection.
+    pub fn set_cell(&self, row: usize, column: usize, text: &str) {
+        let mut rows = self.source.ivars().rows.borrow_mut();
+        if let Some(cell) = rows.get_mut(row).and_then(|r| r.get_mut(column)) {
+            *cell = text.to_string();
+        }
+        drop(rows);
+        NSView::setNeedsDisplay(&self.table, true);
+    }
+
+    /// Takes over a value still being typed. A table that gets new rows would
+    /// otherwise write it into the wrong one.
+    pub fn end_editing(&self) {
+        if let Some(w) = self.table.window() {
+            w.makeFirstResponder(None);
+        }
     }
 
     pub fn remove_selected(&self) {
         let Some(i) = self.selected() else { return };
-        // Ends an edit in the row first; it would otherwise be written into the
-        // row that moves up.
-        if let Some(w) = self.table.window() {
-            w.makeFirstResponder(None);
-        }
+        self.end_editing();
         let mut rows = self.rows();
         if i < rows.len() {
             rows.remove(i);
         }
         self.set_rows(rows);
     }
+}
+
+/// Runs `f` once, from the run loop itself.
+pub fn once(seconds: f64, f: impl Fn() + 'static) {
+    let block = block2::RcBlock::new(move |_: std::ptr::NonNull<NSTimer>| f());
+    // SAFETY: created and fired on the main run loop, which also keeps it.
+    unsafe { NSTimer::scheduledTimerWithTimeInterval_repeats_block(seconds, false, &block) };
 }
 
 /// A repeating timer that stops when dropped.

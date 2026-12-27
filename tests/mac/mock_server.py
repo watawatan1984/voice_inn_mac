@@ -2,6 +2,11 @@
 
 usage: mock_server.py PORT DIR
 DIR/mode:  ok | 401 | slow
+DIR/heard: what every recording is taken to say, instead of a counting text
+DIR/answer: what the AI writes when it is asked in words
+DIR/tools: the tools it chooses, as a JSON list of {name, args}
+DIR/asked, DIR/asked-tools: the last request in words, without and with tools
+DIR/visited: pages a browser asked for
 DIR/log:   one line per request: time in ms, path, seconds of audio, its level
 """
 import array, base64, json, math, os, socketserver, sys, time
@@ -21,6 +26,13 @@ def audio(wav):
     return len(pcm) / rate / channels, level
 
 
+def said(name):
+    try:
+        return open(os.path.join(out, name), encoding="utf-8").read()
+    except FileNotFoundError:
+        return ""
+
+
 class H(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
 
@@ -36,7 +48,22 @@ class H(BaseHTTPRequestHandler):
         self.wfile.write(body)
 
     def do_GET(self):
+        with open(os.path.join(out, "visited"), "a") as f:
+            f.write(self.path + "\n")
         self.answer(404, "")
+
+    def choose(self, body):
+        open(os.path.join(out, "asked-tools"), "wb").write(body)
+        calls = json.loads(said("tools") or "[]")
+        if "chat" not in self.path:
+            parts = [{"functionCall": c} for c in calls]
+            return self.answer(200, json.dumps({"candidates": [{"content": {"role": "model", "parts": parts}, "finishReason": "STOP"}]}))
+        # One at a time, telling what is left
+        c, rest = calls[0], calls[1:]
+        json.dump(rest, open(os.path.join(out, "tools"), "w"))
+        args = {**c["args"], **({"still_to_do": "残りもして"} if rest else {})}
+        call = {"id": "1", "type": "function", "function": {"name": c["name"], "arguments": json.dumps(args)}}
+        self.answer(200, json.dumps({"choices": [{"index": 0, "finish_reason": "tool_calls", "message": {"role": "assistant", "tool_calls": [call]}}]}))
 
     def do_POST(self):
         global count
@@ -47,8 +74,9 @@ class H(BaseHTTPRequestHandler):
         wav = None
         if "generateContent" in self.path:
             parts = json.loads(body)["contents"][0]["parts"]
-            data = next(p.get("inline_data") or p.get("inlineData") for p in parts if "text" not in p)["data"]
-            wav = base64.b64decode(data.replace("-", "+").replace("_", "/"))
+            data = next((p.get("inline_data") or p.get("inlineData") for p in parts if "text" not in p), None)
+            if data:
+                wav = base64.b64decode(data["data"].replace("-", "+").replace("_", "/"))
         elif "transcriptions" in self.path:
             wav = body[body.find(b"RIFF") :]
             wav = wav[: wav.rfind(b"\r\n--")]
@@ -61,10 +89,17 @@ class H(BaseHTTPRequestHandler):
             return self.answer(401, json.dumps({"error": {"message": "bad key", "code": 401, "status": "UNAUTHENTICATED"}}))
         if mode == "slow":
             time.sleep(3)
+        if not wav and json.loads(body).get("tools"):
+            return self.choose(body)
         count += 1
         text = f"貼り付けテスト{count}番。"
+        if wav:
+            text = said("heard") or text
+        elif "chat" not in self.path or said("answer"):
+            text = said("answer")
+            open(os.path.join(out, "asked"), "wb").write(body)
         if "transcriptions" in self.path:
-            return self.answer(200, "えーっと貼り付けテスト", "text/plain")
+            return self.answer(200, said("heard") or "えーっと貼り付けテスト", "text/plain")
         if "chat" in self.path:
             return self.answer(200, json.dumps({"id": "x", "object": "chat.completion", "created": 1, "model": "m", "choices": [{"index": 0, "finish_reason": "stop", "message": {"role": "assistant", "content": text}}]}))
         self.answer(200, json.dumps({"candidates": [{"content": {"role": "model", "parts": [{"text": text}]}, "finishReason": "STOP"}]}))

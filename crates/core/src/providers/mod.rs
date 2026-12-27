@@ -12,6 +12,7 @@ use crate::i18n::t;
 use crate::session::Transcript;
 use http::{Http, HttpError, Reply};
 use local::LocalRun;
+use serde_json::Value;
 use std::path::PathBuf;
 use std::time::Duration;
 
@@ -22,6 +23,8 @@ pub struct Job {
     pub provider: Provider,
     pub lang: String,
     pub prompts: Prompts,
+    /// Leaves the words as they were heard instead of polishing them.
+    verbatim: bool,
     key: Option<String>,
     base: String,
     gemini_model: String,
@@ -50,6 +53,7 @@ impl Job {
             provider,
             lang: cfg.language(),
             prompts,
+            verbatim: false,
             key,
             base,
             gemini_model: cfg.gemini_model(),
@@ -61,6 +65,18 @@ impl Job {
                 gpu: cfg.local_use_gpu(),
             },
         }
+    }
+
+    /// Transcribes a request made in assist mode. None of the user's prompts
+    /// apply: they are made for dictation and may rewrite what was said.
+    pub fn listen(cfg: &Config, helper: PathBuf) -> Self {
+        let prompts = Prompts {
+            whisper: String::new(),
+            refine: String::new(),
+            gemini: crate::assist::LISTEN.to_string(),
+            category: None,
+        };
+        Self { verbatim: true, ..Self::new(cfg, prompts, helper) }
     }
 
     /// Work that can be done while the user is still talking.
@@ -88,9 +104,37 @@ impl Job {
         }
     }
 
-    fn msg(&self, key: &str, args: &[(&str, &str)]) -> String {
-        let mut all = vec![("name", self.provider.label())];
-        all.extend_from_slice(args);
+    /// Has the language model write something.
+    pub fn write(&self, http: &Http, system: &str, text: &str) -> Result<Transcript, String> {
+        match self.provider {
+            Provider::Gemini => gemini::write(self, http, system, text),
+            Provider::Groq => groq::write(self, http, system, text),
+            // Whisper only listens. Sending the words elsewhere would break
+            // the promise that they stay on this Mac.
+            Provider::Local => Err(self.msg("assist_local", &[])),
+        }
+    }
+
+    /// Has the language model choose tools for a request. `tools` are
+    /// [`crate::tools::declarations`]; the answer is still unchecked.
+    pub fn act(
+        &self,
+        http: &Http,
+        system: &str,
+        text: &str,
+        tools: Vec<Value>,
+    ) -> Result<Choice, String> {
+        match self.provider {
+            Provider::Gemini => gemini::act(self, http, system, text, tools),
+            Provider::Groq => groq::act(self, http, system, text, tools),
+            Provider::Local => Err(self.msg("assist_local", &[])),
+        }
+    }
+
+    pub fn msg(&self, key: &str, args: &[(&str, &str)]) -> String {
+        // The first one to fill a blank wins, so `args` may name something else.
+        let mut all = args.to_vec();
+        all.push(("name", self.provider.label()));
         t(&self.lang, key, &all)
     }
 
@@ -106,7 +150,7 @@ impl Job {
     }
 
     fn api_error(&self, r: &Reply) -> String {
-        let body: serde_json::Value = serde_json::from_str(&r.body).unwrap_or_default();
+        let body: Value = serde_json::from_str(&r.body).unwrap_or_default();
         let detail = body["error"]["message"].as_str().unwrap_or("").trim();
         let bad_key = r.status == 401
             || r.status == 403
@@ -123,6 +167,16 @@ impl Job {
         }
         self.msg("err_api", &[("error", format!("HTTP {} {detail}", r.status).trim())])
     }
+}
+
+/// What the language model chose: names of tools with their arguments.
+#[derive(Debug, Default)]
+pub struct Choice {
+    pub calls: Vec<(String, Value)>,
+    /// The part of the request that is still open, for a model that can only
+    /// choose one tool at a time.
+    pub rest: Option<String>,
+    pub note: Option<String>,
 }
 
 fn timeout_for(pcm: &[i16]) -> Duration {

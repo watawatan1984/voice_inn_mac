@@ -67,6 +67,16 @@ pub fn window_title(pid: i32) -> Option<String> {
     Some(title.to_string()).filter(|t| !t.trim().is_empty())
 }
 
+/// The text selected in the app. Not every app tells.
+pub fn selected_text(pid: i32) -> Option<String> {
+    let focus = attribute(&element(pid), "AXFocusedUIElement").ok()?;
+    let focus = focus.downcast::<AXUIElement>().ok()?;
+    // SAFETY: the element is valid.
+    unsafe { focus.set_messaging_timeout(1.0) };
+    let text = attribute(&focus, "AXSelectedText").ok()?.downcast::<CFString>().ok()?;
+    Some(text.to_string())
+}
+
 pub fn copy(text: &str) {
     let board = NSPasteboard::generalPasteboard();
     board.clearContents();
@@ -74,6 +84,25 @@ pub fn copy(text: &str) {
     if !board.setString_forType(&NSString::from_str(text), unsafe { NSPasteboardTypeString }) {
         warning!("could not write to the clipboard");
     }
+}
+
+/// In a terminal a line break can start a command.
+pub fn is_terminal(t: &Target) -> bool {
+    const TERMINALS: [&str; 10] = [
+        "com.apple.terminal",
+        "com.googlecode.iterm2",
+        "com.mitchellh.ghostty",
+        "com.github.wez.wezterm",
+        "net.kovidgoyal.kitty",
+        "org.alacritty",
+        "io.alacritty",
+        "co.zeit.hyper",
+        "org.tabby",
+        "com.raphaelamorim.rio",
+    ];
+    let id = t.bundle_id.as_deref().unwrap_or("").to_lowercase();
+    // Warp has one identifier per release channel.
+    TERMINALS.contains(&id.as_str()) || id.starts_with("dev.warp.")
 }
 
 fn running(pid: i32) -> Option<Retained<NSRunningApplication>> {

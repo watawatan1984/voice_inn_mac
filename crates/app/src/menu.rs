@@ -2,6 +2,7 @@
 //! menu that makes ⌘C and ⌘V work in text fields.
 
 use crate::app;
+use crate::assist;
 use crate::overlay::draw_centered;
 use crate::ui::{rect, rgb};
 use objc2::rc::Retained;
@@ -40,6 +41,9 @@ const COMMANDS: [Command; 10] = [
     Command::Quit,
 ];
 
+/// Numbers from here on are places in the list last given to [`offer`].
+const PICK: isize = 10_000;
+
 define_class!(
     #[unsafe(super(NSObject))]
     #[thread_kind = MainThreadOnly]
@@ -49,6 +53,13 @@ define_class!(
     impl MenuTarget {
         #[unsafe(method(choose:))]
         fn choose(&self, item: &NSMenuItem) {
+            // Scripts that can be stopped carry their number, made negative.
+            if let Some(group) = i32::try_from(item.tag()).ok().filter(|t| *t < 0) {
+                return assist::stop(-group);
+            }
+            if let Some(i) = item.tag().checked_sub(PICK).and_then(|i| usize::try_from(i).ok()) {
+                return app::later(0, move |a| a.picked(i));
+            }
             if let Some(c) = COMMANDS.into_iter().find(|c| *c as isize == item.tag()) {
                 // Afterwards, so the menu is fully closed before a window opens.
                 app::later(0, move |a| a.command(c));
@@ -76,8 +87,12 @@ impl MenuTarget {
     }
 
     fn add(&self, menu: &NSMenu, title: &str, c: Command) -> Retained<NSMenuItem> {
+        self.add_tag(menu, title, c as isize)
+    }
+
+    fn add_tag(&self, menu: &NSMenu, title: &str, tag: isize) -> Retained<NSMenuItem> {
         let item = plain(self.mtm(), title);
-        item.setTag(c as isize);
+        item.setTag(tag);
         // SAFETY: `choose:` takes the item; the app keeps this object forever.
         unsafe {
             item.setTarget(Some(self));
@@ -99,6 +114,13 @@ fn separator(menu: &NSMenu) {
 }
 
 pub fn fill_tray(menu: &NSMenu, t: &MenuTarget, cfg: &Config, permissions_missing: bool) {
+    let scripts = assist::running();
+    for (group, name) in &scripts {
+        t.add_tag(menu, &cfg.tr("assist_stop", &[("name", name)]), -(*group as isize));
+    }
+    if !scripts.is_empty() {
+        separator(menu);
+    }
     let now = cfg.provider();
     let current = plain(menu.mtm(), &cfg.tr("tray_current", &[("provider", now.id())]));
     current.setEnabled(false);
@@ -136,6 +158,18 @@ pub fn context(t: &MenuTarget, cfg: &Config) -> Retained<NSMenu> {
     separator(&menu);
     t.add(&menu, &cfg.t("ctx_quit"), Command::Quit);
     menu
+}
+
+/// Opens a menu to choose from, with its top left corner at `at`. The choice
+/// goes to `App::picked`. Returns when the menu is closed.
+pub fn offer(t: &MenuTarget, title: &str, items: &[String], at: NSPoint) {
+    let menu = NSMenu::new(t.mtm());
+    menu.addItem(&plain(t.mtm(), title));
+    separator(&menu);
+    for (i, item) in items.iter().enumerate() {
+        t.add_tag(&menu, item, PICK + i as isize);
+    }
+    menu.popUpMenuPositioningItem_atLocation_inView(None, at, None);
 }
 
 /// Text fields get ⌘C, ⌘V and the like from the main menu. The app has no menu
@@ -185,16 +219,17 @@ impl Tray {
         menu.setDelegate(Some(ProtocolObject::from_ref(target)));
         item.setMenu(Some(&menu));
         let t = Self { item };
-        t.show(Status::Idle);
+        t.show(Status::Idle, false);
         if let Some(b) = t.item.button(mtm) {
             b.setToolTip(Some(ns_string!("Voice In")));
         }
         t
     }
 
-    pub fn show(&self, status: Status) {
+    pub fn show(&self, status: Status, assist: bool) {
         let color = match status {
             Status::Idle | Status::Success => 0x2ecc71,
+            Status::Recording if assist => 0x7c3aed,
             Status::Recording => 0xdc143c,
             Status::Processing => 0xffc107,
             Status::Error => 0xb00020,

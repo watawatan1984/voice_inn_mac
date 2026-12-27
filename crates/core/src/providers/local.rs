@@ -93,5 +93,5 @@ pub(super) fn transcribe(
         Some(r) => r,
         None => LocalRun::start(s, &job.prompts.whisper).map_err(|e| fail(e.to_string()))?,
     };
-    Ok(Transcript { text: run.finish(pcm).map_err(fail)?, note: None })
+    Ok(Transcript { text: run.finish(pcm).map_err(fail)?, ..Default::default() })
 }

@@ -210,7 +210,7 @@ fn long_audio_goes_to_gemini_in_parts_under_the_limit() {
 fn groq_recognizes_then_refines() {
     let s = Server::new(vec![(200, "えーっとパイソン\n".into()), groq_ok("Python")]);
     let j = job("q1", "groq", &s.base, json!({}));
-    assert_eq!(run(&j).unwrap(), Transcript { text: "Python".into(), note: None });
+    assert_eq!(run(&j).unwrap(), Transcript { text: "Python".into(), ..Default::default() });
     let seen = s.seen();
     assert_eq!(seen[0].line, "POST /openai/v1/audio/transcriptions HTTP/1.1");
     let form = String::from_utf8_lossy(&seen[0].body);
@@ -293,4 +293,132 @@ fn local_runs_the_helper() {
     let started = std::time::Instant::now();
     drop(slow.prepare(&http).unwrap());
     assert!(started.elapsed().as_secs() < 5);
+}
+
+// ---- Assist mode ----------------------------------------------------------
+
+use crate::assist::{write, LISTEN};
+use crate::session::Use;
+use crate::tools::{check, declarations, instructions, Call};
+
+fn request(name: &str, provider: &str, server: &str) -> Job {
+    let mut c = Config::load(Paths::in_dir(&temp_dir(name)));
+    c.set_env("AI_PROVIDER", provider).unwrap();
+    c.set_env("GEMINI_API_KEY", "g-secret").unwrap();
+    c.set_env("GROQ_API_KEY", "q-secret").unwrap();
+    c.set_env("GOOGLE_GEMINI_BASE_URL", server).unwrap();
+    c.set_env("GROQ_BASE_URL", server).unwrap();
+    Job::listen(&c, PathBuf::from("/nonexistent"))
+}
+
+fn choose(j: &Job, text: &str) -> Result<Choice, String> {
+    j.act(&Http::new(), &instructions(), text, declarations(&["日報"]))
+}
+
+fn gemini_calls(calls: Value, reason: &str) -> (u16, String) {
+    let part = |c: &Value| json!({"functionCall": c, "thoughtSignature": "x"});
+    let parts: Vec<Value> = calls.as_array().unwrap().iter().map(part).collect();
+    let c = json!({"content": {"parts": parts}, "finishReason": reason});
+    (200, json!({ "candidates": [c] }).to_string())
+}
+
+#[test]
+fn requests_are_heard_as_spoken() {
+    let s = Server::new(vec![gemini_ok("日報を実行して。"), (200, "お礼を書いて\n".into())]);
+    let http = Http::new();
+    let j = request("as1", "gemini", &s.base);
+    assert_eq!(j.run(&http, &[100; 16_000], None).unwrap().text, "日報を実行して。");
+    let j = request("as2", "groq", &s.base);
+    assert_eq!(j.run(&http, &[100; 16_000], None).unwrap().text, "お礼を書いて");
+    let seen = s.seen();
+    assert_eq!(seen.len(), 2, "no polishing after listening");
+    assert_eq!(seen[0].json()["contents"][0]["parts"][1]["text"], LISTEN);
+}
+
+#[test]
+fn gemini_chooses_tools() {
+    let two = json!([
+        {"name": "open_apps", "args": {"names": ["Slack"]}},
+        {"name": "search_web", "args": {"query": "東京 天気"}},
+    ]);
+    let s = Server::new(vec![
+        gemini_calls(json!([]), "MALFORMED_FUNCTION_CALL"),
+        gemini_calls(two, "STOP"),
+        gemini_ok("四十二です"),
+        gemini_calls(json!([]), "SAFETY"),
+    ]);
+    let j = request("as3", "gemini", &s.base);
+    let c = choose(&j, "Slackを開いて東京の天気を調べて").unwrap();
+    let calls: Vec<Call> = c.calls.iter().filter_map(|(n, a)| check(n, a)).collect();
+    assert_eq!(calls.len(), 2);
+    assert_eq!(calls[0], Call::OpenApps(vec!["Slack".into()]));
+    let b = s.seen()[1].json();
+    assert_eq!(b["toolConfig"]["functionCallingConfig"]["mode"], "ANY");
+    assert_eq!(b["tools"][0]["functionDeclarations"].as_array().unwrap().len(), 12);
+    // The documentation says this model will reject a temperature.
+    assert_eq!(b["generationConfig"], json!({"thinkingConfig": {"thinkingLevel": "low"}}));
+    assert_eq!(b["contents"][0]["parts"][0]["text"], "Slackを開いて東京の天気を調べて");
+    // Words instead of a tool are shown, never typed.
+    let c = choose(&j, "六かける七は").unwrap();
+    assert_eq!(c.calls, vec![("answer".to_string(), json!({"text": "四十二です"}))]);
+    assert!(choose(&j, "x").unwrap_err().contains("内容を理由に"));
+}
+
+#[test]
+fn groq_chooses_one_tool_and_says_what_is_left() {
+    let call = |args: &str| {
+        let f = json!({"name": "open_apps", "arguments": args});
+        let m = json!({"tool_calls": [{"id": "1", "type": "function", "function": f}]});
+        (200, json!({"choices": [{"message": m, "finish_reason": "tool_calls"}]}).to_string())
+    };
+    let garbled = json!({"error": {"message": "Failed", "failed_generation": "{"}}).to_string();
+    let s = Server::new(vec![
+        (400, garbled),
+        call(r#"{"names": ["Slack"], "still_to_do": "東京の天気を調べる"}"#),
+        call("{broken"),
+    ]);
+    let j = request("as4", "groq", &s.base);
+    let c = choose(&j, "Slackを開いて東京の天気を調べて").unwrap();
+    assert_eq!(c.rest.as_deref(), Some("東京の天気を調べる"));
+    assert_eq!(check(&c.calls[0].0, &c.calls[0].1), Some(Call::OpenApps(vec!["Slack".into()])));
+    let b = s.seen()[1].json();
+    assert_eq!(b["tool_choice"], "required");
+    assert_eq!(b["model"], "openai/gpt-oss-120b");
+    let f = &b["tools"][0]["function"];
+    assert_eq!(f["name"], "open_apps");
+    assert!(f["parameters"]["properties"]["still_to_do"].is_object());
+    let c = choose(&j, "x").unwrap();
+    assert_eq!(check(&c.calls[0].0, &c.calls[0].1), None);
+}
+
+#[test]
+fn text_from_the_ai_is_made_safe_to_type() {
+    let cut = json!({"choices": [{"message": {"content": "長い"}, "finish_reason": "length"}]});
+    let s = Server::new(vec![
+        gemini_ok("I'm off tomorrow.\r\n\u{1b}[31m"),
+        gemini_ok(" \n"),
+        (401, "{}".into()),
+        (200, cut.to_string()),
+    ]);
+    let (j, http) = (request("as5", "gemini", &s.base), Http::new());
+    let t = write(&j, &http, "英語に訳す", "明日は休みです").unwrap();
+    assert_eq!((t.text.as_str(), t.used_for), ("I'm off tomorrow.\n[31m", Use::Written));
+    let b = s.seen()[0].json();
+    let system = b["system_instruction"]["parts"][0]["text"].as_str().unwrap().to_string();
+    assert!(system.ends_with("【今回の指示】\n英語に訳す"), "{system}");
+    assert_eq!(b["contents"][0]["parts"], json!([{"text": "明日は休みです"}]));
+    assert!(write(&j, &http, "a", "b").unwrap_err().contains("返しませんでした"));
+    assert!(write(&j, &http, "a", "b").unwrap_err().contains("API キー"));
+    let j = request("as6", "groq", &s.base);
+    let t = write(&j, &http, "a", "b").unwrap();
+    assert_eq!((t.text.as_str(), t.note.is_some()), ("長い", true));
+}
+
+#[test]
+fn local_words_stay_on_this_mac() {
+    let s = Server::new(vec![]);
+    let j = request("as7", "local", &s.base);
+    assert!(choose(&j, "お礼を書いて").unwrap_err().contains("Local"));
+    assert!(write(&j, &Http::new(), "a", "b").unwrap_err().contains("Local"));
+    assert!(s.seen().is_empty());
 }
