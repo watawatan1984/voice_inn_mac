@@ -34,7 +34,7 @@ check "understood" 'grep -q "Python.*GitHub" "$T/out"'
 
 echo "== In the app"
 mkdir -p "$T/config/voice-in"; echo '{"local": {"model_size": "large-v3-turbo", "device": "cpu", "compute_type": "int8"}}' >"$T/config/voice-in/settings.json"
-start_app local; editor
+start_app local; front $TE
 "$P" down 58 >/dev/null; afplay "$T/voice.aiff" & sleep 4; ps -axo rss,comm | grep voice-in; sleep 1.5; UP=$("$P" up 58)
 AT=$("$P" wait-text $TE スクリプト 40) && ok "text pasted into TextEdit" || bad "text pasted into TextEdit"
 echo "release to text: $((AT - UP)) ms: $("$P" text $TE)"

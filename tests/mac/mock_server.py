@@ -60,7 +60,7 @@ class H(BaseHTTPRequestHandler):
         if mode == "401":
             return self.answer(401, json.dumps({"error": {"message": "bad key", "code": 401, "status": "UNAUTHENTICATED"}}))
         if mode == "slow":
-            time.sleep(1.5)
+            time.sleep(3)
         count += 1
         text = f"貼り付けテスト{count}番。"
         if "transcriptions" in self.path:
